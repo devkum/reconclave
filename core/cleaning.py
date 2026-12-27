@@ -27,6 +27,7 @@ import duckdb
 import config
 from core import database, dq_checks, sql_guard
 from core.ingestion import profile_table
+from schemas.context import DerivedColumn
 from schemas.quality import CleaningProposal, CleaningStep, DateOrderRule, DQReport
 
 INPUT = "{input}"
@@ -126,10 +127,33 @@ def edit_step(step: CleaningStep, new_sql: str, db_path: Path | None = None) -> 
         return check_step(step, con)
 
 
-def rebuild(steps: list[CleaningStep], db_path: Path | None = None, logger=None) -> dict[str, dict]:
+def with_derived(table: str, derived: list[DerivedColumn], source: str, db_path: Path | None, logger=None) -> str:
+    """SELECT for the final clean table: every column plus the approved helper columns that still run on it."""
+    extra = ""
+    for d in (d for d in derived if d.table == table):
+        wider = f'{extra}, ({d.expression}) AS "{d.name}"'
+        with database.get_reader(db_path) as con:
+            guard = sql_guard.validate_sql(f"SELECT *{wider} FROM {source}", database.get_catalog(con), add_limit=False)
+            problem = guard.error
+            if guard.ok:
+                try:
+                    con.execute(f'SELECT COUNT("{d.name}") FROM ({guard.sql})').fetchone()
+                except duckdb.Error as e:
+                    problem = str(e).splitlines()[0]
+        if problem:   # a cleaning step may have removed a column it needs: leave it out, and say so in the log
+            if logger:
+                logger.log("derived_column_failed", table=table, column=d.name, error=problem)
+            continue
+        extra = wider
+    return f"SELECT *{extra} FROM {source}"
+
+
+def rebuild(steps: list[CleaningStep], db_path: Path | None = None, logger=None,
+            derived: list[DerivedColumn] = ()) -> dict[str, dict]:
     """
     Throw away every clean_* table and rebuild them from the raw tables,
-    running the accepted steps in order. Returns, per table, raw vs clean row counts.
+    running the accepted steps in order. The helper columns approved with the semantic layer
+    are worked out last, from the clean values. Returns, per table, raw vs clean row counts.
     """
     with database.get_reader(db_path) as con:
         old = [t for t in database.list_tables(con) if t.startswith(config.CLEAN_TABLE_PREFIX)]
@@ -161,7 +185,8 @@ def rebuild(steps: list[CleaningStep], db_path: Path | None = None, logger=None)
     # The final clean_<table> for EVERY raw table, so analysis always has one place to look.
     summary = {}
     for t in tables:
-        rows = database.write_clean_table(f"{config.CLEAN_TABLE_PREFIX}{t}", f"SELECT * FROM {current[t]}", db_path)
+        rows = database.write_clean_table(f"{config.CLEAN_TABLE_PREFIX}{t}", 
+                                          with_derived(t, derived, current[t], db_path, logger), db_path)
         with database.get_reader(db_path) as con:
             raw_rows = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
         summary[t] = {"raw_rows": raw_rows, "clean_rows": rows, "built_from": current[t]}
@@ -170,16 +195,18 @@ def rebuild(steps: list[CleaningStep], db_path: Path | None = None, logger=None)
     return summary
 
 
-def revert(steps: list[CleaningStep], step_id: str, db_path: Path | None = None, logger=None) -> dict[str, dict]:
+def revert(steps: list[CleaningStep], step_id: str, db_path: Path | None = None, logger=None,
+           derived: list[DerivedColumn] = ()) -> dict[str, dict]:
     """Undo one step: mark it reverted and rebuild without it (later steps are replayed)."""
     step = next(s for s in steps if s.step_id == step_id)
     step.status = "reverted"
     if logger:
         logger.log("cleaning_step_reverted", step=step_id)
-    return rebuild(steps, db_path, logger)
+    return rebuild(steps, db_path, logger, derived)
 
 
-def reapply(steps: list[CleaningStep], step_id: str, db_path: Path | None = None, logger=None) -> dict[str, dict]:
+def reapply(steps: list[CleaningStep], step_id: str, db_path: Path | None = None, logger=None,
+            derived: list[DerivedColumn] = ()) -> dict[str, dict]:
     """
     Change your mind the other way: a step you rejected or reverted is approved
     after all. Mark it accepted and rebuild, so it runs in its original place in the order.
@@ -188,10 +215,11 @@ def reapply(steps: list[CleaningStep], step_id: str, db_path: Path | None = None
     step.status = "edited" if step.sql != step.original_sql else "approved"
     if logger:
         logger.log("cleaning_step_reapplied", step=step_id)
-    return rebuild(steps, db_path, logger)
+    return rebuild(steps, db_path, logger, derived)
 
 
-def after_cleaning_report(db_path: Path | None = None, date_rules: list[DateOrderRule] | None = None) -> DQReport:
+def after_cleaning_report(db_path: Path | None = None, date_rules: list[DateOrderRule] | None = None,
+                          derived: list[DerivedColumn] = ()) -> DQReport:
     """
     Run the SAME quality checks on the clean tables, for a before/after score.
 
@@ -208,7 +236,12 @@ def after_cleaning_report(db_path: Path | None = None, date_rules: list[DateOrde
         raw = [n for n in names if not n.startswith(config.CLEAN_TABLE_PREFIX)]
         for t in raw:
             source = f"{config.CLEAN_TABLE_PREFIX}{t}" if f"{config.CLEAN_TABLE_PREFIX}{t}" in names else t
-            mem.execute(f"CREATE TABLE {t} AS SELECT * FROM src.{source}")
+            # Helper columns are ours, not the data's, so they don't count in the before/after score.
+            ours = [d.name for d in derived if d.table == t and d.name in {r[0] for r in mem.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_catalog = 'src' AND table_name = ?",
+                [source]).fetchall()}]
+            leave_out = f" EXCLUDE ({', '.join(chr(34) + n + chr(34) for n in ours)})" if ours else ""
+            mem.execute(f"CREATE TABLE {t} AS SELECT *{leave_out} FROM src.{source}")
         mem.execute("DETACH src")
         profiles = [profile_table(mem, t) for t in raw]
         return dq_checks.run_all_checks(mem, profiles, date_rules)

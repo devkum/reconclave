@@ -19,7 +19,8 @@ is an open-ended agent loop. The AI explains and chooses; code calculates and ch
                            ◆ CHECKPOINT 2: you choose an action per issue, approve each step
  5. Analysis plan ──────── Claude turns your question into 3-6 steps and picks up to 3
     ▼                      statistical checks for this kind of question
-                           ◆ CHECKPOINT 3: you edit the plan and checks, add instructions
+                           "Why" questions also get a list of possible causes to test
+                           ◆ CHECKPOINT 3: you edit the plan, date, causes and checks
  6. Analytics agent ────── THE LOOP: Claude picks a tool → code runs it read-only →
     ▼                      result (t1, t2...) goes back → ... → submit_findings;
     │                      code checks every number against the result it cites, and
@@ -45,7 +46,7 @@ is an open-ended agent loop. The AI explains and chooses; code calculates and ch
 |---|---|---|
 | `core/` | database access, SQL guard, quality checks, cleaning and issue actions, statistics (`stats.py`), provenance, house style (`writing.py`), the one Claude wrapper (`llm.py`), number formatting | only `llm.py` |
 | `schemas/` | Pydantic models: the shape of everything passed between stages | no |
-| `tools/` | the 19 analysis tools the agent may call: generic ones (compare, breakdown, decompose, trend), the statistical lens (`stats_tools.py`) and product analytics (funnel, retention, active users). They build SQL from the semantic layer | no |
+| `tools/` | the 20 analysis tools the agent may call: generic ones (compare, breakdown, decompose, trend), the statistical lens (`stats_tools.py`) and product analytics (funnel, retention, active users). They build SQL from the semantic layer | no |
 | `agents/` | one module per AI step: build the prompt, call Claude, check the reply | yes |
 | `prompts/` | the instructions each agent sends, as Markdown | (read by agents) |
 | `dashboard/` | charts (`ChartSpec` → Plotly), KPI cards, readable findings tables (incl. losses/gains and statistics tables), the dashboard export | no |
@@ -77,9 +78,11 @@ is an open-ended agent loop. The AI explains and chooses; code calculates and ch
 6. **Provenance**: every number in the findings, the answer and the data notes is
    matched to the tool result it cites, or to a calculation that code repeats; every
    number in the report is a placeholder filled by code.
-7. **Second look**: a questioned finding is checked again on fresh query results. A
+7. **Consistency**: the parts of a finding must add up to the change it explains and use
+   the same date; a "why" answer says how much is still unexplained.
+8. **Second look**: a questioned finding is checked again on fresh query results. A
    correction with an untraced number can't be accepted, and nothing changes until you accept.
-8. **Statistics as a check, not a hunt**: tests and outlier rules change a finding's
+9. **Statistics as a check, not a hunt**: tests and outlier rules change a finding's
    confidence and wording; they become a finding only if they change the answer.
-9. **Limits**: a tool-call cap that scales with the plan (6 to 30, Continue adds more)
+10. **Limits**: a tool-call cap that scales with the plan (6 to 30, Continue adds more)
    and a per-run budget cap ($1 by default).

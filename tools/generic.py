@@ -34,8 +34,9 @@ from core.headers import TITLE_WORDS, clean_headers, tidy_header
 from core.naming import MONTHS, MONTHS_OR_WORDS, label
 from schemas.context import DatasetContext
 from tools.base import (
-    ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
-    parse_filters, parse_period, pct_change, period_filter, q, resolve_table, run_query, time_column,
+    HeaderError, ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
+    dated_source, parse_filters, parse_period, pct_change, period_filter, q, resolve_table, run_query, table_date,
+    time_column,
 )
 
 NO_DATA = "No rows matched these filters, so there is no evidence either way."
@@ -111,14 +112,14 @@ def run_sql(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, t
     given = {k.lower() for k, v in (headers or {}).items() if v}
     bad = cryptic_columns([c for c in columns if c.lower() not in given])
     if bad:
-        raise ToolError(
+        raise HeaderError(
             f"Rename these output columns so a reader understands them without the SQL: {', '.join(bad)}. Use "
             f"words, e.g. COUNT(*) AS orders, and label periods with real dates ('Before 1 Nov 2026'), not A/B.")
     shown, problems = clean_headers(columns, headers or {})
     if len(title.split()) > TITLE_WORDS:
         problems.append(f"the title has {len(title.split())} words, use at most {TITLE_WORDS}")
     if problems:
-        raise ToolError(
+        raise HeaderError(
             "The query is fine, but its table isn't ready for a report. " + "; ".join(problems) + ". Run it again "
             "with the same sql and a short header for each of these columns in `headers`, e.g. "
             '{"with_no_nov_invoice": "No invoice"}. Put what all columns share in the title.')
@@ -450,11 +451,11 @@ def distribution(con: duckdb.DuckDBPyConnection, context: DatasetContext,
     source = resolve_table(con, info.table)
     where = f"{q(info.column)} IS NOT NULL"
     if period:
-        tinfo = context.table(info.table)
-        if not tinfo or not tinfo.time_column:
+        if table_date(context, info.table) is None:
             raise ToolError(f"Table '{info.table}' has no time column, so period can't be used.")
+        source, when, _ = dated_source(con, context, info.table)
         s, e, _ = parse_period(period)
-        where += f" AND {q(tinfo.time_column)} >= DATE '{s}' AND {q(tinfo.time_column)} < DATE '{e}'"
+        where += f" AND {q(when)} >= DATE '{s}' AND {q(when)} < DATE '{e}'"
     c = q(info.column)
     stats_sql = (
         f"SELECT COUNT({c}) AS n, MIN({c}) AS min, QUANTILE_CONT({c}, 0.05) AS p05, QUANTILE_CONT({c}, 0.25) AS p25, "

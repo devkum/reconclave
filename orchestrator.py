@@ -266,8 +266,8 @@ def apply_cleaning(state: RunState, auto: bool = False, user_steps: list[Cleanin
         decisions=[{"step": s.step_id, "status": s.status, "sql": s.sql, "original_sql": s.original_sql}
                    for s in state.steps],
     )
-    state.clean_summary = cleaning.rebuild(state.steps, state.db_path, state.logger)
-    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules)
+    state.clean_summary = cleaning.rebuild(state.steps, state.db_path, state.logger, state.context.derived)
+    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules, state.context.derived)
     state.dashboard_path = None
     state.cleaning_version += 1
     state.logger.log("quality_after_cleaning", before=state.dq_report.quality_score,
@@ -275,15 +275,15 @@ def apply_cleaning(state: RunState, auto: bool = False, user_steps: list[Cleanin
 
 
 def revert_step(state: RunState, step_id: str) -> None:
-    state.clean_summary = cleaning.revert(state.steps, step_id, state.db_path, state.logger)
-    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules)
+    state.clean_summary = cleaning.revert(state.steps, step_id, state.db_path, state.logger, state.context.derived)
+    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules, state.context.derived)
     state.dashboard_path = None   # built from the old clean tables: rebuilt when next opened
     state.cleaning_version += 1
 
 
 def reapply_step(state: RunState, step_id: str) -> None:
-    state.clean_summary = cleaning.reapply(state.steps, step_id, state.db_path, state.logger)
-    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules)
+    state.clean_summary = cleaning.reapply(state.steps, step_id, state.db_path, state.logger, state.context.derived)
+    state.after_report = cleaning.after_cleaning_report(state.db_path, state.context.date_rules, state.context.derived)
     state.dashboard_path = None
     state.cleaning_version += 1
 
@@ -312,12 +312,19 @@ def approve_plan(state: RunState, proposed: AnalysisPlan, approved: AnalysisPlan
     )
 
 
+def analysis_context(state: RunState) -> DatasetContext:
+    """The semantic layer as the current plan uses it: every tool puts rows in months by the plan's date."""
+    run, plan = state.analysis, state.plan
+    column = (run.plan if run is not None else plan).date_column if (run or plan) else ""
+    return state.context.dated_by(column)
+
+
 def run_analysis(state: RunState, llm, model: str, on_event=None) -> analytics_agent.AgentRun:
     """Stage 6: the agent loop on the approved plan."""
     if not state.plan_approved:
         raise ValueError("Approve the analysis plan first.")
     state.analysis = analytics_agent.run_analysis(
-        state.question, state.plan, state.context, llm, model, state.db_path, state.logger, on_event,
+        state.question, state.plan, state.context.dated_by(state.plan.date_column), llm, model, state.db_path, state.logger, on_event,
     )
     return state.analysis
 
@@ -327,7 +334,7 @@ def continue_analysis(state: RunState, llm, extra: int | None = None, on_event=N
     run = state.analysis
     if run is None:
         raise ValueError("There is no analysis to continue.")
-    analytics_agent.continue_analysis(run, extra or config.CONTINUE_TOOL_CALLS, state.context, llm, state.db_path,
+    analytics_agent.continue_analysis(run, extra or config.CONTINUE_TOOL_CALLS, analysis_context(state), llm, state.db_path,
                                       state.logger, on_event)
     state.charts, state.report_draft, state.report_path, state.slides_path = {}, None, None, None
     return run
@@ -335,7 +342,7 @@ def continue_analysis(state: RunState, llm, extra: int | None = None, on_event=N
 
 def question_finding(state: RunState, llm, finding: int, question: str, model: str, on_event=None) -> review_agent.Review:
     """'Question this': Claude checks one finding again. Nothing changes until you accept a correction."""
-    return review_agent.question_finding(state.analysis, finding, question, state.context, llm, model, state.db_path,
+    return review_agent.question_finding(state.analysis, finding, question, analysis_context(state), llm, model, state.db_path,
                                          state.logger, on_event)
 
 
@@ -357,7 +364,7 @@ def accept_correction(state: RunState, review: review_agent.Review) -> bool:
     run.result = review_agent.apply_correction(run.result, review.finding, review.result)
     run.tool_calls += review.tool_calls      # the new queries become part of the analysis's evidence
     run.cap += len(review.tool_calls)        # and don't use up its own allowance
-    issues = analytics_agent.number_issues(run.result, run.results_by_id, state.context, state.db_path)
+    issues = analytics_agent.number_issues(run.result, run.results_by_id, analysis_context(state), state.db_path)
     limit_confidence(run.result, issues)
     run.provenance = issues + analytics_agent.writing_issues(run.result)
     run.message = analytics_agent.check_message(run.provenance)
@@ -410,7 +417,7 @@ def analysed_periods(run) -> tuple[str, str] | None:
 def propose_charts(state: RunState, llm) -> None:
     """Stage 7: a checked chart per finding (one Haiku call) and the KPI cards (code only)."""
     run = state.analysis
-    state.kpis = kpi_cards(state.context, state.db_path, state.logger, periods=analysed_periods(run))
+    state.kpis = kpi_cards(analysis_context(state), state.db_path, state.logger, periods=analysed_periods(run))
     state.charts = {}
     if run is not None and run.result is not None:
         state.charts = viz_agent.propose_charts(run.result, run.results_by_id, llm, state.logger,

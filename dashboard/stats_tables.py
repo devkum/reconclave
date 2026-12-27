@@ -19,6 +19,7 @@ with headers in words and a one-line takeaway written by code from the tool's ow
 
 from core.formatting import format_change, format_period, format_value
 from core.naming import label, value_text, words
+from dashboard.charts import MIN_EXPLAINED_PCT
 from tools.base import ToolResult
 
 STATS_TOOLS = {"check_change", "outlier_effect", "mix_vs_rate", "expected_range", "calendar_check",
@@ -36,7 +37,7 @@ def _p(period) -> str:
 
 def stats_table(cid: str, r: ToolResult, context):
     """A SummaryTable for one statistical-lens result, or None for other tools."""
-    from dashboard.tables import SummaryTable
+    from dashboard.tables import SummaryTable, even_decimals, plural
 
     if r.tool not in STATS_TOOLS or r.error or not r.rows:
         return None
@@ -69,11 +70,38 @@ def stats_table(cid: str, r: ToolResult, context):
                      driver=s.get("verdict", "").capitalize() + ".")
     if r.tool == "mix_vs_rate":
         dim = label(r.args["dimension"].split(".")[-1])
+        top, rest = r.rows[:6], r.rows[6:]
+        if len(rest) == 1:
+            top, rest = r.rows, []
+        effect = lambda x: x.get("total_effect", x["mix_effect"] + x["rate_effect"])
+        whole = effect(s) if s.get("mix_effect") is not None else None
+        # When the shares hardly moved, one effect column says it all; two would only add a column of zeros.
+        split = abs(s.get("mix_effect") or 0) >= 0.1 * abs(whole or 1)
+        small = max((abs(effect(x)) for x in r.rows), default=1) < 0.1
+        change = lambda v: f"{v:+.3f}" if small and v is not None else format_change(v, unit)
+        effects = lambda m, t: [change(m), change(t)] if split else [change(m + t)]
         rows = [[value_text(x["segment"]), format_value(x["share_a_pct"], "share"), format_value(x["share_b_pct"], "share"),
                  format_value(x["rate_a"], unit), format_value(x["rate_b"], unit),
-                 format_change(x["mix_effect"], unit), format_change(x["rate_effect"], unit)] for x in r.rows[:6]]
+                 *effects(x["mix_effect"], x["rate_effect"])] for x in top]
+        if rest:
+            total = lambda k: sum(x[k] or 0 for x in rest)
+            rows.append([f"Other ({len(rest)})", format_value(total("share_a_pct"), "share"),
+                         format_value(total("share_b_pct"), "share"), "", "", *effects(total("mix_effect"), total("rate_effect"))])
         rows.append(["Total", "100%", "100%", format_value(s.get("value_a"), unit), format_value(s.get("value_b"), unit),
-                     format_change(s.get("mix_effect"), unit), format_change(s.get("rate_effect"), unit)])
+                     *effects(s["mix_effect"], s["rate_effect"])])
+        for col in (3, 4):
+            for row, text in zip(rows, even_decimals(
+                    [x[f"rate_{'a' if col == 3 else 'b'}"] for x in top] + ([None] if rest else [])
+                    + [s.get(f"value_{'a' if col == 3 else 'b'}")], [row[col] for row in rows])):
+                row[col] = text
+        if not split:
+            first = r.rows[0]
+            return table(f"{label(r.args['metric'])}: which {plural(words(r.args['dimension'].split('.')[-1]))} moved it, "
+                         f"{_p(s.get('period_a'))} vs {_p(s.get('period_b'))}",
+                         [dim, f"Share {_p(s.get('period_a'))}", f"Share {_p(s.get('period_b'))}",
+                          _p(s.get("period_a")), _p(s.get("period_b")), "Effect on total"], rows, [False] + [True] * 5,
+                         driver=f"{value_text(first['segment'])} moved the total most: {change(effect(first))} of {change(whole)}.",
+                         note="The effects add up to the total change.")
         return table(f"{label(r.args['metric'])}: mix or rate? By {words(r.args['dimension'].split('.')[-1])}",
                      [dim, f"Share {_p(s.get('period_a'))}", f"Share {_p(s.get('period_b'))}",
                       f"{label(r.args['metric'])} {_p(s.get('period_a'))}", f"{label(r.args['metric'])} {_p(s.get('period_b'))}",
@@ -149,3 +177,96 @@ def stats_table(cid: str, r: ToolResult, context):
                      driver=f"{format_value(s.get('overall_conversion_pct'), 'share')} reach the last step; the biggest "
                             f"drop is before '{s.get('biggest_drop_before')}'.")
     return None
+
+
+CAUSE_ROWS, METRIC_ROWS = 6, 7
+
+
+def cause_tables(cid: str, r: ToolResult, context, cited: list[float]) -> list:
+    """
+    The parts of a cause scan (find_causes) that a finding uses: the groups, the other metrics or the unusual
+    days. Which ones is decided by the numbers it cites; with none of them cited, the groups.
+    """
+    return [make(cid, r, context) for make in cause_parts(r, cited)]
+
+
+def cause_parts(r: ToolResult, cited: list[float]) -> list:
+    """The table makers for the parts of a cause scan that the cited numbers come from."""
+    from core.provenance import close_enough, numbers_in
+    if r.error or not r.rows:
+        return []
+    s = r.summary
+    parts = [(groups_table, r.rows), (metrics_table, s.get("other_metrics") or []), (days_table, s.get("unusual_days") or [])]
+    overall = numbers_in({k: v for k, v in s.items() if not isinstance(v, list)})
+    special = [v for v in cited if not any(close_enough(v, o) for o in overall)]
+    used = [make for make, rows in parts if rows and any(close_enough(v, n) for v in special for n in numbers_in(rows))]
+    return used[:2] or [groups_table]
+
+
+def filter_words(text: str) -> str:
+    """'customer_state = RJ; city = Rio' -> 'customer state RJ, city Rio'."""
+    parts = [p.split(" = ", 1) for p in str(text).split("; ")]
+    return ", ".join(f"{words(p[0])} {p[1]}" if len(p) == 2 else p[0] for p in parts)
+
+
+def group_label(row: dict) -> str:
+    """'Late (delivery result)', or the days for a row about unusual days."""
+    if row["factor"] == "unusual_days":
+        days = [_p(d.strip()) for d in str(row["group"]).split(",")]
+        return "Unusual days: " + (", ".join(days) if len(days) < 3 else f"{days[0]} and {len(days) - 1} more")
+    return f"{value_text(row['group'])} ({words(row['factor'])})"
+
+
+def groups_table(cid: str, r: ToolResult, context):
+    """What the change would have been without each of the strongest groups."""
+    from dashboard.tables import SummaryTable, even_decimals
+    s, unit = r.summary, _unit(r, context)
+    percent = s.get("change_without_is") == "% change"
+    whole = s.get("pct_change") if percent else s.get("change")
+    change = lambda v: format_change(v, "percent" if percent else unit)
+    best = r.rows[0]
+    others = sorted((x for x in r.rows[1:] if x["explained_pct"] >= MIN_EXPLAINED_PCT), key=lambda x: x["explained_pct"], reverse=True)
+    top = [best, *others][:CAUSE_ROWS]
+    first = ["Nothing", "", "", format_value(s["value_a"], unit), format_value(s["value_b"], unit), change(whole), ""]
+    rows = [first] + [[group_label(x), format_value(x["share_a_pct"], "share"), format_value(x["share_b_pct"], "share"),
+                       format_value(x["value_a"], unit) if x["value_a"] is not None else "",
+                       format_value(x["value_b"], unit) if x["value_b"] is not None else "",
+                       change(x["change_without"]), format_value(x["explained_pct"], "share")] for x in top]
+    for col, values in ((3, [s["value_a"]] + [x["value_a"] for x in top]), (4, [s["value_b"]] + [x["value_b"] for x in top]),
+                        (5, [whole] + [x["change_without"] for x in top])):
+        for row, text in zip(rows, even_decimals(values, [row[col] for row in rows], signed=col == 5)):
+            row[col] = text
+    name = words(r.args["metric"]) + (f" ({filter_words(s['filter'])} only)" if s.get("filter") else "")
+    a, b = _p(s.get("period_a")), _p(s.get("period_b"))
+    return SummaryTable(
+        title=f"Change in {name} without each group, {a} vs {b}",
+        header=["Left out", f"Share {a}", f"Share {b}", a, b, "Change without it", "Explains"], rows=rows,
+        numeric=[False] + [True] * 6, sources=[cid],
+        driver=f"Leaving out {group_label(best)}, the change is {rows[1][5]} instead of {rows[0][5]}.",
+        note="Groups overlap, so what they explain doesn't add up to 100%.")
+
+
+def metrics_table(cid: str, r: ToolResult, context):
+    """How the other metrics moved between the same periods."""
+    from dashboard.tables import SummaryTable
+    s = r.summary
+    a, b = _p(s.get("period_a")), _p(s.get("period_b"))
+    unit = lambda name: (context.metric(name).unit or "") if context and context.metric(name) else ""
+    rows = [[label(m["metric"]), format_value(m["value_a"], unit(m["metric"])), format_value(m["value_b"], unit(m["metric"])),
+             format_change(m["pct_change"], "percent"),
+             "" if m["usual_move_pct"] is None else format_value(m["usual_move_pct"], "percent")]
+            for m in s["other_metrics"][:METRIC_ROWS]]
+    return SummaryTable(title=f"What else moved, {a} vs {b}", header=["Metric", a, b, "Change", "Usual monthly move"],
+                        rows=rows, numeric=[False] + [True] * 4, sources=[cid])
+
+
+def days_table(cid: str, r: ToolResult, context):
+    """The days with far more or fewer rows than usual."""
+    from dashboard.tables import SummaryTable
+    metric = context.metric(r.args["metric"]) if context else None
+    what = label(metric.table) if metric else "Rows"
+    rows = [[_p(d["day"]), format_value(d["rows"], "count"), format_value(round(d["typical"]), "count"),
+             f"{d['times_typical']:.1f}x"] for d in r.summary["unusual_days"]]
+    return SummaryTable(title=f"Days with unusual volume ({what.lower()})", header=["Day", what, "Same weekday, typical", "Times typical"],
+                        rows=rows, numeric=[False, True, True, True], sources=[cid],
+                        note="The data shows that the day was unusual, not why.")

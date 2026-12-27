@@ -16,6 +16,7 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | `provenance.py` | Matches every number to the tool result it cites, and repeats every calculation |
 | `headers.py` | Checks and tidies the column headers of a query result, so tables read like a person made them |
 | `unique_counts.py` | Counts again where a total may include the same account, customer or order twice |
+| `consistency.py` | Checks that a finding's parts add up, share one date, and that the main cause explains enough |
 | `stats.py` | The statistics behind the statistical lens (no extra libraries) |
 | `writing.py` | The house style check on Claude's words |
 | `formatting.py`, `naming.py` | Numbers, periods and names written the way people write them |

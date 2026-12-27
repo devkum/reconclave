@@ -40,7 +40,7 @@ import config
 import orchestrator
 from core.export_clean import clean_data_zip
 from core import cleaning, preview
-from core.issue_actions import action_sql, actions_for, build_step, label_for
+from core.issue_actions import FIX, action_sql, actions_for, build_step, issue_name, issues_fixed, label_for
 from core.formatting import format_value, tidy_numbers, unit_from_label
 from core.ingestion import is_date_type
 from core.naming import label
@@ -55,6 +55,7 @@ from core.glossary import term
 from agents.viz_agent import candidate_specs
 from core.llm import LLM, LLMError
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
+from reports.builder import cause_rows
 from dashboard.tables import finding_tables, formatted_rows, table_html, tables_html
 from schemas.analysis import CHECKS, QUESTION_TYPES, AnalysisPlan
 from data.generate_ecommerce import generate
@@ -86,6 +87,8 @@ section[data-testid='stSidebar'] button[kind='tertiary'] {justify-content: flex-
 .step.locked {opacity: 0.45;}
 /* Step headers inside cards: no link icon on hover. */
 h5 [data-testid="stHeaderActionElements"] { display: none; }
+/* An issue that needs a decision has an orange edge. */
+[class*="st-key-decide_"] {border-left: 3px solid #F08A24 !important;}
 /* Buttons: the main action on a page is filled orange with dark text; every other
    button has an orange outline and orange text, so all buttons share one colour. */
 [data-testid="stBaseButton-primary"] {background: #F08A24 !important; border-color: #F08A24 !important;
@@ -181,6 +184,7 @@ def semantic_page_text() -> str:
             + "\n".join(f"- {m.model_dump_json()}" for m in ctx.metrics)
             + "\nJoins: " + "; ".join(f"{r.from_table}.{r.from_column} -> {r.to_table}.{r.to_column} "
                                         f"(match rate {r.match_rate})" for r in ctx.relationships)
+            + "\nHelper columns: " + ("; ".join(f"{d.table}.{d.name}: {d.description}" for d in ctx.derived) or "none")
             + "\nCode check errors: " + ("; ".join(check.errors) or "none")
             + "\nCode check warnings: " + ("; ".join(check.warnings) or "none"))
 
@@ -188,7 +192,7 @@ def semantic_page_text() -> str:
 def cleaning_page_text() -> str:
     state = ss.state
     lines = [f"Quality score before cleaning: {state.dq_report.quality_score} / 100", "Issues found by code:"]
-    lines += [f"{n}. [{i.severity}] {i.description} Claude: {i.explanation}"
+    lines += [f"{n}. {issue_name(i)}, table {i.table} [{i.severity}] {i.description} Claude: {i.explanation}"
               for n, i in enumerate(state.dq_report.issues, start=1)]
     lines += ["Claude's proposed steps:"]
     lines += [f"{s.step_id}. {s.title} on {s.table}: {s.sql} (fixes issues {s.fixes_issues}; changes "
@@ -202,6 +206,8 @@ def plan_page_text() -> str:
     plan = ss.state.plan
     return (f"Question: {plan.question}\nKind of question: {plan.question_type}\nPlan steps:\n" + "\n".join(f"{n}. {s.step} (tool: {s.tool or 'Claude decides'})"
             for n, s in enumerate(plan.steps, start=1))
+            + "\nPossible causes to test: " + ("; ".join(c.cause for c in plan.possible_causes) or "none")
+            + f"\nDate that decides the month: {plan.date_column or 'each table has its own'}"
             + f"\nTools available: {', '.join(TOOLS)}\nAnalyst additions so far: "
             + ("; ".join(ss.get(f"additions_{ss.version}", [])) or "none"))
 
@@ -241,7 +247,8 @@ def can_view(key: str) -> bool:
 def prefill_cleaning() -> None:
     """Set checkpoint 2's switches to what you decided last time (Streamlit forgets widgets you can't see)."""
     for step in ss.state.steps:
-        ss[f"ok_{step.step_id}_{ss.version}"] = step.accepted
+        if step.status != "proposed":
+            ss[f"ok_{step.step_id}_{ss.version}"] = step.accepted
 
 
 def go_to(key: str) -> None:
@@ -503,11 +510,20 @@ def stage_semantic() -> None:
         columns=["earlier_table", "earlier_column", "later_table", "later_column", "join_column"])
     rules = st.data_editor(rules_df, key=f"rules_{v}", num_rows="dynamic", hide_index=True, width="stretch")
 
+    st.subheader("Helper columns", help=term("helper_column"))
+    st.caption("Labels worked out from existing columns, so results can be split by them, e.g. Late or On time. Code adds "
+               "them to the clean tables. Delete a row you don't want.")
+    helpers = st.data_editor(
+        pd.DataFrame([d.model_dump() for d in ctx.derived], columns=["table", "name", "description", "expression"]),
+        key=f"derived_{v}", num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={"expression": st.column_config.TextColumn("expression (SQL)", width="large")})
+
     def edited_context() -> DatasetContext | None:
         try:
             return DatasetContext(
                 domain_summary=summary, default_grain=grain, tables=records(tables), columns=records(columns),
                 relationships=records(joins), metrics=records(metrics), date_rules=records(rules),
+                derived=records(helpers),
             )
         except ValidationError as e:
             st.error(f"Some edited cells are missing or the wrong type: {e.error_count()} problem(s). "
@@ -625,63 +641,119 @@ def metric_helper(edited_context, v: int) -> None:
 
 def issues_frame(report) -> pd.DataFrame:
     return pd.DataFrame([{
-        "#": n, "severity": i.severity, "check": i.check, "where": f"{i.table}.{i.column or '*'}",
+        "#": n, "severity": i.severity, "issue": issue_name(i).replace("`", ""), "table": i.table,
         "rows": i.rows_affected, "%": i.pct_affected, "found by code": i.description, "Claude's explanation": i.explanation,
     } for n, i in enumerate(report.issues, start=1)])
 
 
+def ok_key(step) -> str:
+    """The key of a step's Approve switch."""
+    return f"ok_{step.step_id}_{ss.version}"
+
+
+def fixes_by_issue() -> dict[int, list]:
+    """{issue number: Claude's usable steps that fix it}."""
+    found = {}
+    for s in claude_steps():
+        if not s.error:
+            for n in s.fixes_issues:
+                found.setdefault(n, []).append(s)
+    return found
+
+
+def start_choices(report) -> None:
+    """
+    Fill in every switch and "Your action" before they are drawn: what you chose earlier, otherwise what
+    Claude suggests. Nothing changes in the data until you press Apply.
+    """
+    v, fixes = ss.version, fixes_by_issue()
+    for s in claude_steps():
+        ss.setdefault(ok_key(s), not s.error and (s.accepted or s.status == "proposed"))
+    for n, issue in enumerate(report.issues, start=1):
+        key = f"act_{n}_{v}"
+        if key in ss:
+            continue
+        on = any(ss[ok_key(s)] for s in fixes.get(n, []))
+        saved = ss.state.issue_actions.get(n, {}).get("action", "")
+        options = actions_for(issue)
+        if saved in options and not (saved == "leave" and on):
+            ss[key] = saved
+        elif on:
+            ss[key] = FIX
+        else:   # a recommendation is only pre-selected where no step of Claude's covers the issue
+            ss[key] = issue.recommended_action if issue.recommended_action in options and n not in fixes else "leave"
+
+
+def action_changed(n: int) -> None:
+    """You picked another action. A step runs only while at least one issue it fixes still says "Use Claude's fix"."""
+    for s in fixes_by_issue().get(n, []):
+        ss[ok_key(s)] = any(ss.get(f"act_{i}_{ss.version}") == FIX for i in s.fixes_issues)
+
+
+def steps_switched(steps: list, value: bool | None = None) -> None:
+    """Approve switches changed (or "Approve all" was pressed): the issues they fix follow."""
+    fixes = fixes_by_issue()
+    if value is not None:
+        for s in steps:
+            ss[ok_key(s)] = value
+    for n in {n for s in steps for n in s.fixes_issues if n in fixes}:
+        key = f"act_{n}_{ss.version}"
+        if any(ss[ok_key(s)] for s in fixes[n]):
+            ss[key] = FIX
+        elif ss.get(key) == FIX:
+            ss[key] = "leave"
+
+
 def stage_cleaning() -> None:
     st.title("4. Checkpoint 2: approve the cleaning")
-    report, v = ss.state.dq_report, ss.version
-    st.metric("Quality score before cleaning", f"{report.quality_score} / 100", help=term("quality_score"))
-    st.subheader(f"Issues found ({len(report.issues)})")
-    st.dataframe(issues_frame(report), hide_index=True, width="stretch")
+    report = ss.state.dq_report
+    st.caption(f"{len(report.issues)} issue{'' if len(report.issues) == 1 else 's'} found  ·  quality score "
+               f"{report.quality_score} / 100", help=term("quality_score"))
+    start_choices(report)
+    user_steps, actions = issue_actions_section(report)
 
-    user_steps, actions = issue_actions_section(report, v)
+    if report.issues:
+        with st.expander(f"See all {len(report.issues)} issues as a table"):
+            st.dataframe(issues_frame(report), hide_index=True, width="stretch")
 
-    st.subheader("Proposed cleaning steps")
-    st.write(
-        "Each step is one SELECT that reads from {input}, the table as it was before the step. Raw tables "
-        "are never changed: approved steps build new clean_ tables. Edit the SQL if you like; your version "
-        "goes through the same SQL guard. Rows changed is measured by code, as if the step ran alone on the raw table."
-    )
-    ok_key = lambda step: f"ok_{step.step_id}_{v}"
     usable = [s for s in claude_steps() if not s.error]
-
-    def set_all(value: bool) -> None:
-        for s in usable:
-            ss[ok_key(s)] = value
-
-    b1, b2, _ = st.columns([1, 1, 3])
-    b1.button("Approve all steps", on_click=set_all, args=(True,), disabled=not usable)
-    b2.button("Clear all", on_click=set_all, args=(False,), disabled=not usable)
+    if claude_steps():
+        title, b1, b2 = st.columns([4, 1, 1], vertical_alignment="bottom")
+        title.subheader("Claude's cleaning steps")
+        b1.button("Approve all steps", on_click=steps_switched, args=(usable, True), disabled=not usable, width="stretch")
+        b2.button("Clear all", on_click=steps_switched, args=(usable, False), disabled=not usable, width="stretch")
+        st.caption("The raw tables are never changed: approved steps build new clean_ tables.")
 
     for step in claude_steps():
         with st.container(border=True):
-            head, switch = st.columns([4, 1])
+            head, switch = st.columns([5, 1], vertical_alignment="center")
             head.markdown(f"##### {step_label(step)}: {step.title}")
-            head.caption(step_details(step))
-            switch.toggle("Approve this step", key=ok_key(step), disabled=bool(step.error))
-            st.caption(f"Why: {step.why}")
-            sql = st.text_area("SQL", step.sql, key=f"sql_{step.step_id}_{v}", height=80)
-            if sql.strip() != step.sql:
-                cleaning.edit_step(step, sql, ss.state.db_path)  # re-checked on every edit
+            head.markdown(f":gray[Fixes:] {step_details(step).removeprefix('Fixes: ')}")
+            switch.toggle("Approve", key=ok_key(step), disabled=bool(step.error), on_change=steps_switched, args=([step],))
+            dropped = [n for n in step.fixes_issues if ss.get(f"act_{n}_{ss.version}", FIX) != FIX]
+            if dropped and ss[ok_key(step)]:
+                names = " and ".join(f"issue {n}" for n in dropped)
+                head.caption(f"This step still runs because it fixes other issues too. Your own action for {names} runs after it.")
+            with st.expander("Show the SQL and the rows it changes"):
+                st.caption(f"Why: {step.why}")
+                sql = st.text_area("SQL (reads from {input}, the table before this step)", step.sql,
+                                   key=f"sql_{step.step_id}_{ss.version}", height=fit_height(step.sql))
+                if sql.strip() != step.sql:
+                    cleaning.edit_step(step, sql, ss.state.db_path)  # re-checked on every edit
+                if not step.error:
+                    st.caption(f"Changes {step.rows_changed:,} of {step.rows_before:,} rows "
+                               f"({step.rows_before - step.rows_after:,} removed), measured by code as if the step ran alone."
+                               + ("  ·  You edited this step." if step.status == "edited" else ""))
             if step.error:
                 st.error(f"Code rejected this SQL: {step.error}")
-            else:
-                st.caption(f"Changes {step.rows_changed:,} of {step.rows_before:,} rows "
-                           f"({step.rows_before - step.rows_after:,} removed)."
-                           + ("  ·  You edited this step." if step.status == "edited" else ""))
-
-    if ss.state.not_fixed:
-        st.subheader("Left alone on purpose")
-        for n in ss.state.not_fixed:
-            st.write(f"Issue {n.issue_number}: {n.reason}")
 
     approved = {s.step_id for s in usable if ss.get(ok_key(s))}
     skipped = [s for s in claude_steps() if s.step_id not in approved]
-    st.write(f"**{len(approved)} of {len(claude_steps())} of Claude's steps approved"
-             + (f", plus {len(user_steps)} action(s) of your own.**" if user_steps else ".**"))
+    left = sum(1 for a in actions.values() if a["action"] == "leave")
+    own = f", plus {len(user_steps)} action{'' if len(user_steps) == 1 else 's'} of your own" if user_steps else ""
+    st.write(f"**{len(approved)} of {len(claude_steps())} steps approved{own}.**"
+             + (f" {left} issue{' is' if left == 1 else 's are'} left as {'it is' if left == 1 else 'they are'}, with the "
+                "reasons in the list above." if left else ""))
     if skipped:
         st.info(f"{join_labels(skipped)} will be skipped. You can still apply them on the next screen, "
                 "or come back here.")
@@ -731,11 +803,9 @@ def join_labels(steps: list) -> str:
 
 
 def step_details(step) -> str:
-    """The line under a step's header: which table it changes and which issues it fixes."""
-    issues = step.fixes_issues
-    fixes = (f"Fixes issue {issues[0]}" if len(issues) == 1 else
-             f"Fixes issues {', '.join(map(str, issues[:-1]))} and {issues[-1]}" if issues else "Fixes no listed issue")
-    return f"Table: {label(step.table)}  ·  {fixes}"
+    """The line under a step's header: which issues it fixes, by name, and in which table."""
+    fixes = issues_fixed(step, ss.state.dq_report.issues)
+    return f"Fixes: {fixes}  ·  {step.table}" if fixes else f"Fixes no listed issue  ·  {step.table}"
 
 
 def claude_steps() -> list:
@@ -743,61 +813,82 @@ def claude_steps() -> list:
     return [s for s in ss.state.steps if not s.step_id.startswith("u")]
 
 
-def issue_actions_section(report, v: int) -> tuple[list, dict]:
+def issue_actions_section(report) -> tuple[list, dict]:
     """
-    An action you pick for every issue, including ones Claude left alone.
-    Returns your actions as checked cleaning steps, and your choices (to pre-fill later).
+    Every issue with its reason and an action you can change: first the ones where something should
+    happen, then, folded, the ones Claude would leave alone. Returns your own actions as checked
+    cleaning steps, and your choices (to pre-fill later).
     """
-    st.subheader("Your action for each issue")
-    st.caption("Pick what happens to the rows each issue found. Code writes the SQL from the check that counted "
-               "them, so the action hits exactly those rows. Your actions run after Claude's steps below.")
-    covered = {n: step_label(s) for s in claude_steps() for n in s.fixes_issues}
+    fixes, reasons = fixes_by_issue(), {x.issue_number: x.reason for x in ss.state.not_fixed}
+    numbered = list(enumerate(report.issues, start=1))
+    decide = [n for n, i in numbered if n in fixes or i.recommended_action in set(actions_for(i)) - {"leave"}]
     steps, chosen = [], {}
-    for n, issue in enumerate(report.issues, start=1):
-        options = actions_for(issue)
-        saved = ss.state.issue_actions.get(n, {})
-        with st.container(border=True):
-            left, right = st.columns([3, 2])
-            where = f"{issue.table}.{issue.column}" if issue.column else issue.table
-            left.markdown(f"**Issue {n}: {issue.check.replace('_', ' ').capitalize()}** in `{where}`: {issue.rows_affected:,} rows "
-                          f"({issue.pct_affected}%)  \n{issue.description}")
-            if n in covered:
-                left.caption(f"Claude's {covered[n]} below already proposes a fix. Leave this as is unless "
-                             "you want something different.")
-            # Claude's recommendation is pre-selected (unless its own cleaning step already covers
-            # the issue, or you chose something earlier). You decide.
-            recommended = issue.recommended_action if issue.recommended_action in options else ""
-            if recommended:
-                verb = label_for(issue, recommended).lower()
-                fill_note = f" with '{issue.recommended_value}'" if recommended == "fill" else ""
-                left.caption(f"Claude recommends: **{verb}{fill_note}**."
-                             + (f" {issue.recommendation_reason}" if issue.recommendation_reason else ""))
-            default = saved.get("action") or ("leave" if n in covered or not recommended else recommended)
-            action = right.selectbox("Action", options, format_func=lambda a, i=issue: label_for(i, a),
-                                     index=options.index(default), key=f"act_{n}_{v}",
-                                     help="Exclude drops the rows. " + term("flag")
-                                     + (" Cap: " + term("cap") if "cap" in options else ""))
-            if action == "leave":
-                chosen[n] = {"action": "leave"}   # remembered, so a recommendation you turned down stays turned down
-                continue
-            value = sql = None
-            if action == "fill":
-                value = right.text_input("Default value", saved.get("value") or issue.recommended_value or "Unknown",
-                                         key=f"fill_{n}_{v}")
-            if action == "sql":
-                profile = next(p for p in ss.state.profiles if p.table_name == issue.table)
-                start_sql = saved.get("sql") or action_sql(issue, "exclude", profile)
-                sql = st.text_area("Your SQL (reads from {input})", start_sql, key=f"usql_{n}_{v}", height=80)
-            step = build_step(n, issue, action, ss.state.profiles, value or "", sql, ss.state.db_path)
-            chosen[n] = {"action": action, "value": value, "sql": sql}
-            if step.error:
-                st.error(f"Code rejected this: {step.error}")
-            else:
-                verb = "flags" if action == "flag" else "changes"
-                st.caption(f"Impact preview: {verb} {step.rows_changed:,} of {step.rows_before:,} rows "
-                           f"({step.rows_before - step.rows_after:,} removed).  `{step.sql}`")
+
+    def show(n, issue) -> None:
+        step, chosen[n] = issue_row(n, issue, fixes.get(n, []), reasons.get(n, ""), n in decide)
+        if step is not None:
             steps.append(step)
-    return steps, chosen
+
+    if decide:
+        st.subheader(f"{len(decide)} issue{' needs' if len(decide) == 1 else 's need'} your decision")
+        for n, issue in numbered:
+            if n in decide:
+                with st.container(border=True, key=f"decide_{n}_{ss.version}"):
+                    show(n, issue)
+    elif numbered:
+        st.subheader("No issue needs a fix")
+    rest = [(n, i) for n, i in numbered if n not in decide]
+    if rest:
+        with st.expander(f"**{len(rest)} issue{'' if len(rest) == 1 else 's'} Claude suggests leaving alone.** "
+                         "Open to see each reason or choose something else"):
+            for place, (n, issue) in enumerate(rest):
+                if place:
+                    st.divider()
+                show(n, issue)
+    # u1, u2, ... follow the issue numbers, whichever group an issue was shown in.
+    return sorted(steps, key=lambda s: s.fixes_issues), chosen
+
+
+def issue_row(n: int, issue, fixes: list, reason: str, decide: bool) -> tuple[object | None, dict]:
+    """One issue: its name, what code found, what Claude suggests and why, and your action. Returns (your step, your choice)."""
+    v, saved = ss.version, ss.state.issue_actions.get(n, {})
+    left, right = st.columns([3, 1.25])
+    left.markdown(f"**Issue {n}: {issue_name(issue)}**")
+    left.caption(f"{issue.table} · {issue.rows_affected:,} rows ({issue.pct_affected}%) · {issue.severity}")
+    if decide:
+        left.markdown(issue.explanation or issue.description)
+        if fixes:
+            advice = f"{fixes[0].title[0].lower()}{fixes[0].title[1:].rstrip('.')} ({join_labels(fixes)} below)."
+        else:
+            fill = f" with '{issue.recommended_value}'" if issue.recommended_action == "fill" else ""
+            advice = f"{label_for(issue, issue.recommended_action).lower()}{fill}. {issue.recommendation_reason}"
+        left.markdown(f":orange[Claude suggests:] {advice}")
+    else:
+        left.markdown(f":orange[Why leave it:] {reason or issue.recommendation_reason or issue.explanation or 'Claude gave no reason.'}")
+    left.caption(f"What the check found: {issue.description}")
+
+    options = ([FIX] if fixes else []) + actions_for(issue)
+    action = right.selectbox(
+        "Your action", options, key=f"act_{n}_{v}", on_change=action_changed, args=(n,),
+        format_func=lambda a: f"Use Claude's fix ({join_labels(fixes)})" if a == FIX else label_for(issue, a),
+        help="Exclude drops the rows. " + term("flag") + (" Cap: " + term("cap") if "cap" in options else ""))
+    if action in ("leave", FIX):
+        return None, {"action": action}   # remembered, so a recommendation you turned down stays turned down
+    value = sql = None
+    if action == "fill":
+        value = right.text_input("Default value", saved.get("value") or issue.recommended_value or "Unknown", key=f"fill_{n}_{v}")
+    if action == "sql":
+        profile = next(p for p in ss.state.profiles if p.table_name == issue.table)
+        start_sql = saved.get("sql") or action_sql(issue, "exclude", profile)
+        sql = st.text_area("Your SQL (reads from {input})", start_sql, key=f"usql_{n}_{v}", height=80)
+    step = build_step(n, issue, action, ss.state.profiles, value or "", sql, ss.state.db_path)
+    if step.error:
+        st.error(f"Code rejected this: {step.error}")
+    else:
+        verb = "flags" if action == "flag" else "changes"
+        st.caption(f"Impact preview: {verb} {step.rows_changed:,} of {step.rows_before:,} rows "
+                   f"({step.rows_before - step.rows_after:,} removed).")
+    return step, {"action": action, "value": value, "sql": sql}
 
 
 # ---------------------------------------------------------------------------
@@ -974,6 +1065,13 @@ def stage_plan() -> None:
     qtypes = list(QUESTION_TYPES)
     qtype = st.selectbox("Kind of question", qtypes, index=qtypes.index(plan.question_type), key=f"qtype_{v}",
                          format_func=lambda t: f"{t.title()}: {QUESTION_TYPES[t]}", help=term("question_type"))
+    # One date for the whole analysis: 'October' by order date and by review date are different months.
+    dates = ["", *ss.state.context.date_columns()]
+    date_column = st.selectbox(
+        "Which date decides the month", dates, index=dates.index(plan.date_column) if plan.date_column in dates else 0,
+        key=f"date_{v}", format_func=lambda d: " · ".join(label(x) for x in d.split(".")) if d else "Each table's own date",
+        help="Every number in this analysis uses this one date, and so do the key metrics in the report. Tables that can't "
+             "be linked to it keep their own date.")
     # The statistical lens. Claude picks the checks for this kind of question; you can change them.
     checks = st.multiselect(
         "Statistical checks", list(CHECKS), default=[c for c in plan.checks if c in CHECKS], key=f"checks_{v}",
@@ -986,6 +1084,16 @@ def stage_plan() -> None:
         column_config={"step": st.column_config.TextColumn(width="large", required=True),
                        "tool": st.column_config.SelectboxColumn(options=[CLAUDE_DECIDES, *TOOLS], default=CLAUDE_DECIDES)},
     )
+    causes = pd.DataFrame(columns=["cause", "test"])
+    if qtype == "driver":
+        st.subheader("Possible causes to test")
+        st.caption("What could be behind the change, in Claude's view of your business. Edit, add or delete rows. Each one gets "
+                   "a verdict, and code also searches every group and metric for causes nobody listed.")
+        causes = st.data_editor(
+            pd.DataFrame([c.model_dump() for c in plan.possible_causes], columns=["cause", "test"]),
+            key=f"causes_{v}", num_rows="dynamic", hide_index=True, width="stretch",
+            column_config={"cause": st.column_config.TextColumn("Possible cause", width="medium", required=True),
+                           "test": st.column_config.TextColumn("How the data can test it", width="large")})
     st.subheader("Your own additions")
     st.caption("Your hypotheses and business knowledge, in plain English, one at a time. The agent treats each "
                "one as an instruction and reports on it.")
@@ -1008,12 +1116,17 @@ def stage_plan() -> None:
     notes = "\n".join(f"- {a}" for a in [*additions, ss.get(draft_key, "").strip()] if a)
     st.caption(f"Model: {ss.model_label}  ·  budget left: ${get_llm().remaining_usd:.2f}")
 
+    def edited_plan() -> AnalysisPlan:
+        return AnalysisPlan(
+            question=restated.strip(), question_type=qtype, analyst_notes=notes, checks=checks, date_column=date_column,
+            steps=[{"step": r["step"], "tool": "" if r.get("tool") in (None, CLAUDE_DECIDES) else r["tool"]}
+                   for r in records(steps) if r.get("step")],
+            possible_causes=[{"cause": r["cause"], "test": r.get("test") or "Use whatever result shows it."}
+                             for r in records(causes) if r.get("cause")])
+
     clicked = st.button("Approve plan and run the analysis", type="primary")
     try:
-        candidate = AnalysisPlan(
-            question=restated.strip(), question_type=qtype, analyst_notes=notes, checks=checks,
-            steps=[{"step": r["step"], "tool": "" if r.get("tool") in (None, CLAUDE_DECIDES) else r["tool"]}
-                   for r in records(steps) if r.get("step")])
+        candidate = edited_plan()
         changed = not ss.state.plan_approved or candidate.model_dump() != ss.state.plan.model_dump()
     except ValidationError:
         changed = True
@@ -1024,11 +1137,7 @@ def stage_plan() -> None:
     if decision == "go":
         ss.last_additions = list(additions)
         try:
-            approved = AnalysisPlan(
-                question=restated.strip(), question_type=qtype, analyst_notes=notes, checks=checks,
-                steps=[{"step": r["step"], "tool": "" if r.get("tool") in (None, CLAUDE_DECIDES) else r["tool"]}
-                       for r in records(steps) if r.get("step")],
-            )
+            approved = edited_plan()
             orchestrator.approve_plan(ss.state, ss.proposed_plan, approved)
         except (ValidationError, ValueError) as e:
             st.error(f"The plan isn't complete: {e}")
@@ -1320,6 +1429,11 @@ def stage_findings() -> None:
                 if n in ss.state.charts:
                     show_chart(ss.state.charts[n], run.results_by_id, key=f"chart_{n}")
                 question_box(n, f)
+        if run.result.causes:
+            st.subheader("Possible causes that were tested")
+            st.dataframe(pd.DataFrame(cause_rows(run)).rename(columns={
+                "cause": "Possible cause", "verdict": "Verdict", "reason": "Why", "sources": "From tool call"}),
+                hide_index=True, width="stretch")
         general = [i for i in run.provenance if i.finding == 0]   # about the answer or the data notes
         if general:
             st.caption("About the answer and the data notes:")

@@ -57,7 +57,7 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 | Semantic layer | Works out keys, joins and metrics; code tests every join's match rate | **Semantic** | You approve |
 | Cleaning | Explains each issue, recommends an action, writes the SQL with a row preview | **Quality** + **Cleaning** | You choose per issue |
 | Analysis plan | Turns the question into steps; picks statistical checks for the question type | **Planner** | You edit |
-| Analysis | Calls 19 tools in a loop, drills into segments, rates each finding's confidence | **Analytics** (the loop) | Code checks every number |
+| Analysis | Calls 20 tools in a loop, drills into segments, rates each finding's confidence | **Analytics** (the loop) | Code checks every number |
 | Report | Picks charts, writes the words with number placeholders, builds the storyline | **Chart**, **Report**, **Storyline** | You sign off |
 | *(on request)* | Checks a questioned finding again on fresh query results and proposes a correction | **Review** | You accept or reject |
 | *(on request)* | Turns a plain-English metric into a checked definition; answers questions | **Metric helper**, **Ask Claude** | You accept or ignore |
@@ -75,6 +75,7 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 ### Numbers you can trust
 - **No invented numbers.** Claude writes `{n1}` placeholders; code fills them from tool results and rejects any number it can't trace.
 - **Every calculation shown.** Open "Show sources" to see how a number was obtained (107 - 193 = -86). Code repeats the arithmetic, and checks the answer and data notes too.
+- **Parts must fit together.** If the pieces of a finding don't add up to the total change, or were dated differently, it goes back to Claude and can't be "Established".
 - **Question any finding.** Claude checks it again with fresh queries and says correct, wrong or can't tell. A correction must pass the same number check, and changes nothing until you accept it.
 - **A SQL guard on every query**, whoever wrote it: Claude, a tool or you. It parses the query's structure instead of searching for words.
   <details><summary>What the guard allows, and what happens on a rejection</summary>
@@ -104,6 +105,8 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 - **Where the losses and the gains came from.** Every "why did it change" splits fallers and risers (each adding to 100%), with a bridge chart whose "Other" row makes it sum to the total.
 - **Drill-down** into the segment that moved, then break it down again.
 - **Volume vs value, mix vs rate:** "fewer orders" vs "smaller orders"; "the mix shifted" vs "the rate changed".
+- **"Why" questions test possible causes.** Claude lists the causes worth testing for your question and you edit the list. Code then scans every approved group, every metric and every unusual day on its own, so a cause nobody thought of still shows up. Each cause ends as supported, ruled out or can't tell, and what stays unexplained is said openly.
+- **One date for the whole analysis.** Pick the date your question is about; every tool uses it, even when it sits in another table.
 - **A statistical lens, used with restraint:** significance tests (Welch t-test, proportion and rate tests), outliers (IQR and robust z must agree), expected range, calendar effects, unusual points, Pareto, correlation. Statistics adjust confidence and wording, and only become a finding if they change the answer.
 - **Product analytics:** funnels, retention cohorts, and active users by day, week or month (new vs returning).
 - **House style:** plain words, so-what first, no "I", numbers formatted one way (97.4M, -6.3%).
@@ -162,7 +165,7 @@ Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.h
 | `tools/` | The 19 analysis tools; each builds its SQL from the semantic layer |
 | `schemas/` | Pydantic models for everything passed between steps |
 | `dashboard/`, `reports/` | Charts, tables, the HTML report, the deck and the dashboard |
-| `data/`, `tests/` | Demo data generators; 263 tests that run with a fake Claude, at no cost |
+| `data/`, `tests/` | Demo data generators; 277 tests that run with a fake Claude, at no cost |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md) |
 
 Every folder has its own short README with a file-by-file guide.

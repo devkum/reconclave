@@ -17,6 +17,7 @@ import json
 
 from core.llm import load_prompt
 from dashboard.charts import check_spec, default_spec
+from dashboard.stats_tables import cause_parts, groups_table
 from schemas.analysis import AnalysisResult
 from schemas.report import ChartPlan, ChartSpec
 from tools.base import ToolResult
@@ -32,20 +33,25 @@ def cited_ids(result: AnalysisResult, finding: int) -> list[str]:
 
 def fallback_spec(result: AnalysisResult, finding: int, results: dict[str, ToolResult],
                   question_type: str = "driver") -> ChartSpec | None:
-    """The chart code picks: the default chart of the first cited result that has rows."""
-    for cid in cited_ids(result, finding):
-        if cid in results:
-            spec = default_spec(finding, cid, results[cid], question_type)
-            if spec is not None:
-                return spec
-    return None
+    """The chart code picks: the default chart of the first cited result that has something to draw."""
+    return next(iter(candidate_specs(result, finding, results, question_type)), None)
+
+
+def fits_finding(result: AnalysisResult, finding: int, call_id: str, r: ToolResult) -> bool:
+    """
+    A cause scan holds groups, other metrics and unusual days, and its chart draws only the groups. A finding
+    about the days or the other metrics is better served by its table.
+    """
+    if r.tool != "find_causes":
+        return True
+    return groups_table in cause_parts(r, [n.value for n in result.findings[finding - 1].numbers if call_id in n.sources])
 
 
 def candidate_specs(result: AnalysisResult, finding: int, results: dict[str, ToolResult],
                     question_type: str = "driver") -> list[ChartSpec]:
     """Every default chart for a finding, one per cited result: the choices offered at checkpoint 4."""
     specs = [default_spec(finding, cid, results[cid], question_type)
-             for cid in cited_ids(result, finding) if cid in results]
+             for cid in cited_ids(result, finding) if cid in results and fits_finding(result, finding, cid, results[cid])]
     return [s for s in specs if s is not None]
 
 

@@ -29,6 +29,7 @@ Two parts:
 Limits that keep it safe and cheap (all in config.py):
   step cap           about 2 tool calls per plan step and per analyst
                      instruction, plus 3 spare, never more than MAX_TOOL_CALLS (30).
+                     Retries that only fix a table's headers are free.
                      When it is hit, Continue adds more calls to the same conversation.
   RUN_BUDGET_USD     budget cap: Claude is told to wrap up at 80%, stopped at 100%
   prompt caching     the repeated start of the conversation is billed at a fraction
@@ -46,12 +47,13 @@ from pydantic import ValidationError
 import config
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
+from core.consistency import cause_problems, fit_issues, unexplained_note
 from core.provenance import check_findings
-from core.unique_counts import KINDS, limit_confidence, unique_count_issues
+from core.unique_counts import CAPPED, KINDS, limit_confidence, unique_count_issues
 from core.writing import finding_length_problems, finding_problems
-from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, ProvenanceIssue
+from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, PlanStep, ProvenanceIssue
 from schemas.context import DatasetContext
-from tools.base import ToolResult, resolve_table
+from tools.base import ToolResult, resolve_table, table_date
 from tools.registry import TOOLS, result_for_ai, run_tool
 
 SUBMIT = "submit_findings"
@@ -66,11 +68,13 @@ def data_coverage(context: DatasetContext, db_path: Path | None) -> list[str]:
     lines = []
     with database.get_reader(db_path) as con:
         for t in context.tables:
-            if not t.time_column:
+            date_at = table_date(context, t.table)
+            if date_at is None:
                 continue
-            source = resolve_table(con, t.table)
-            first, last = con.execute(f'SELECT MIN("{t.time_column}"), MAX("{t.time_column}") FROM {source}').fetchone()
-            lines.append(f"{t.table}.{t.time_column}: {first} to {last}")
+            where, column = date_at
+            first, last = con.execute(f'SELECT MIN("{column}"), MAX("{column}") FROM {resolve_table(con, where)}').fetchone()
+            by = f"{t.table} (dated by {where}.{column})" if where != t.table else f"{t.table}.{column}"
+            lines.append(f"{by}: {first} to {last}")
     return lines
 
 
@@ -84,8 +88,14 @@ def context_as_text(context: DatasetContext, coverage: list[str]) -> str:
               for m in context.metrics]
     lines += ["", "Dimensions you can break down by:"]
     lines += [f"- {c.table}.{c.column}: {c.description}" for c in context.columns_with_role("dimension", "status")]
+    dates = [c for c in context.columns_with_role("timestamp")]
+    lines += ["", "Date columns:"]
+    lines += [f"- {c.table}.{c.column}: {c.description}" for c in dates]
     lines += ["", "Measure columns:"]
     lines += [f"- {c.table}.{c.column}: {c.description}" for c in context.columns_with_role("measure")]
+    if context.analysis_date:
+        lines += ["", f"Every tool puts rows in months by {context.analysis_date} in this analysis (tables that can't be "
+                  "linked to it use their own time column; each result says dated_by). Use the same date in run_sql."]
     lines += ["", f"Default time grain: {context.default_grain}", "Data covers:"]
     lines += [f"- {c}" for c in coverage]
     return "\n".join(lines)
@@ -133,6 +143,22 @@ def tools_as_text() -> str:
 # Part 1: the plan (checkpoint 3)
 # ---------------------------------------------------------------------------
 
+def complete_plan(plan: AnalysisPlan, context: DatasetContext) -> None:
+    """
+    What code makes sure of in every plan, so nobody has to ask for it: a "why did it change" question always gets
+    the scan for causes, and a date that doesn't exist is dropped. You can still remove the step at checkpoint 3.
+    """
+    if plan.date_column and plan.date_column not in context.date_columns():
+        plan.date_column = ""
+    if plan.question_type != "driver":
+        plan.possible_causes = []
+    elif not any(s.tool == "find_causes" for s in plan.steps):
+        first = next((n for n, s in enumerate(plan.steps, start=1) if s.tool == "compare_periods"), 0)
+        plan.steps.insert(first, PlanStep(tool="find_causes", step=(
+            "Search every group, unusual day and other metric for what could be behind the change, and measure how much "
+            "the strongest one explains.")))
+
+
 def propose_plan(question: str, context: DatasetContext, llm, model: str, db_path: Path | None = None,
                  feedback: str = "", logger=None) -> AnalysisPlan:
     """One call: Claude turns your question into 3-6 steps for you to review."""
@@ -145,6 +171,7 @@ def propose_plan(question: str, context: DatasetContext, llm, model: str, db_pat
     plan = llm.ask(stage="analysis_plan", system=load_prompt("analysis_plan"), prompt=prompt,
                    output_schema=AnalysisPlan, model=model)
     plan.analyst_notes = ""  # that box is yours, not Claude's
+    complete_plan(plan, context)
     if logger:
         logger.log("plan_proposed", question=question, plan=plan.model_dump())
     return plan
@@ -153,6 +180,9 @@ def propose_plan(question: str, context: DatasetContext, llm, model: str, db_pat
 # ---------------------------------------------------------------------------
 # Part 2: the agent loop
 # ---------------------------------------------------------------------------
+
+FREE_RETRIES = 4   # retries that only fix a table's headers and don't count as tool calls
+
 
 @dataclass
 class ToolCall:
@@ -188,6 +218,11 @@ class AgentRun:
     @property
     def results_by_id(self) -> dict[str, ToolResult]:
         return {c.call_id: c.result for c in self.tool_calls}
+
+    @property
+    def used(self) -> int:
+        """Tool calls that count against the cap. A few retries for a table's headers are free."""
+        return len(self.tool_calls) - min(FREE_RETRIES, sum(c.result.free_retry for c in self.tool_calls))
 
     @property
     def unanswered(self) -> list[str]:
@@ -231,6 +266,10 @@ def plan_as_text(plan: AnalysisPlan) -> str:
     if plan.checks:   # The statistical lens, chosen at the plan step and approved by the reviewer
         text += "\n\nStatistical checks to run (on the main change and the main driver only):\n" + "\n".join(
             f"- {c}: {CHECKS[c]}" for c in plan.checks)
+    if plan.possible_causes:
+        text += ("\n\nPossible causes to test. Give each one a verdict in `causes` (supported, ruled_out or cant_tell), with "
+                 "the results that show it:\n" + "\n".join(
+                     f"{n}. {c.cause} Test: {c.test}" for n, c in enumerate(plan.possible_causes, start=1)))
     if plan.analyst_notes.strip():
         text += (
             "\n\nThe analyst added these instructions from their knowledge of the business. They take priority "
@@ -243,8 +282,7 @@ def plan_as_text(plan: AnalysisPlan) -> str:
 def limit_notes(run: AgentRun, llm) -> list[str]:
     """Reminders added after tool results when the agent is close to a limit."""
     notes = []
-    used = len(run.tool_calls)
-    left = run.cap - used
+    left = run.cap - run.used
     if left <= 0:
         notes.append(f"You have used all {run.cap} tool calls. Call submit_findings now with what you have, "
                      "and list anything you did not get to in unanswered.")
@@ -346,11 +384,11 @@ def agent_loop(run: AgentRun, context: DatasetContext, llm, db_path, logger, on_
 
     # One chance to fix each kind of problem. They are separate on purpose: a formatting slip must
     # not use up the chance to fix a number.
-    fixes_left = {"format": 1, "numbers": 1, "writing": 1}
+    fixes_left = {"format": 1, "numbers": 1, "writing": 1, "causes": 1}
     run.draft = None
     nudges_left = 1          # one reminder if Claude stops without submitting
     refusal_turns_left = 1   # one turn of refused tool calls after the step cap, then we stop
-    max_turns = run.turns + (run.cap - len(run.tool_calls)) + 7
+    max_turns = run.turns + (run.cap - run.used) + 9
 
     while not run.stopped:
         if run.turns >= max_turns:
@@ -387,7 +425,7 @@ def agent_loop(run: AgentRun, context: DatasetContext, llm, db_path, logger, on_
                 if run.stopped:
                     break  # accepted (or given up on): the loop ends
                 replies.append(reply)
-            elif len(run.tool_calls) >= run.cap:
+            elif run.used >= run.cap:
                 refused = True
                 replies.append({"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                                 "content": "Step cap reached: no more tool calls. Call submit_findings now."})
@@ -449,8 +487,10 @@ def writing_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
 
 def number_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext,
                   db_path: Path | None) -> list[ProvenanceIssue]:
-    """Every number problem: numbers that don't trace, and counts that may count something twice."""
-    return check_findings(result, results) + unique_count_issues(result, results, context, db_path)
+    """Every number problem: numbers that don't trace, and counts that may count something twice, and
+    findings whose pieces don't fit together."""
+    return (check_findings(result, results) + unique_count_issues(result, results, context, db_path)
+            + fit_issues(result, results, context))
 
 
 def length_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
@@ -464,12 +504,19 @@ def check_message(issues: list[ProvenanceIssue]) -> str:
     if not issues:
         return "Every number was traced to a tool result."
     totals = sum(1 for i in issues if i.kind in KINDS)
-    errors = sum(1 for i in issues if i.severity == "error" and i.kind not in KINDS)
-    counted = f"{totals} count(s) may include something twice; see the finding below."
-    if totals == len(issues):
-        return counted
-    message = f"{errors} number(s) could not be traced and {len(issues) - errors - totals} warning(s); they are flagged below."
-    return f"{message} {counted}" if totals else message
+    misfits = len({i.finding for i in issues if i.kind in CAPPED and i.kind not in KINDS})
+    writing = sum(1 for i in issues if i.problem.startswith("Writing:"))
+    errors = sum(1 for i in issues if i.severity == "error" and i.kind == "trace")
+    unlisted = sum(1 for i in issues if i.kind == "trace") - errors - writing
+    plural = lambda n, one, many: f"{n} {one if n == 1 else many}"
+    parts = [
+        errors and plural(errors, "number could not be found in the result it cites", "numbers could not be found in the results they cite"),
+        unlisted and plural(unlisted, "number has no source listed", "numbers have no source listed"),
+        totals and plural(totals, "count may include something twice", "counts may include something twice"),
+        misfits and plural(misfits, "finding rests on pieces that don't fit together", "findings rest on pieces that don't fit together"),
+        writing and plural(writing, "sentence breaks the writing style", "sentences break the writing style"),
+    ]
+    return "; ".join(p for p in parts if p) + ". Each one is flagged below."
 
 
 def number_feedback(issues: list[ProvenanceIssue]) -> str:
@@ -484,7 +531,9 @@ def number_feedback(issues: list[ProvenanceIssue]) -> str:
             + ("A count of things can't be added up across groups that overlap. Run one query over all the groups "
                "with COUNT(DISTINCT id) and no split, and use that total; if a group count is of rows, say what the "
                "rows are (invoices, not accounts). If you have no tool calls left, leave the total out and say that "
-               "the groups may overlap.\n" if any(i.kind in KINDS for i in issues) else ""))
+               "the groups may overlap.\n" if any(i.kind in KINDS for i in issues) else "")
+            + ("A finding whose parts, dates or reasons don't fit together can't be established. Fix what it rests on, or "
+               "lower the claim.\n" if any(i.kind in CAPPED and i.kind not in KINDS for i in issues) else ""))
 
 
 def writing_feedback(issues: list[ProvenanceIssue]) -> str:
@@ -515,8 +564,10 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     issues = number_issues(result, run.results_by_id, context, db_path)
     writing = writing_issues(result)
     too_long = length_issues(result)
-    if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0):
-        log("findings_rejected", reason="provenance" if issues else "writing",
+    causes = cause_problems(result, run.plan, run.results_by_id)
+    if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0) or (
+            causes and fixes_left["causes"] > 0):
+        log("findings_rejected", reason="provenance" if issues else "causes" if causes else "writing", causes=causes,
             issues=[i.model_dump() for i in issues + writing + too_long])
         content = ""
         if issues:
@@ -525,12 +576,21 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
         if writing or too_long:
             fixes_left["writing"] -= 1
             content += writing_feedback(writing + too_long)
+        if causes and fixes_left["causes"] > 0:
+            fixes_left["causes"] -= 1
+            run.cap = max(run.cap, run.used + 2)   # room to run what is missing
+            content += ("The work on causes is not finished:\n" + "\n".join(f"- {c}" for c in causes) + "\nTest what is "
+                        "missing, then give every possible cause a verdict in `causes`.\n")
         run.draft = (result, issues + writing)
         return {"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                 "content": content + "Then call submit_findings again."}
     lowered = limit_confidence(result, issues)
     if lowered:
-        log("confidence_lowered", findings=lowered, reason="a total may count something twice")
+        log("confidence_lowered", findings=lowered, reason="a total was not confirmed, or the pieces don't fit together")
+    result.unanswered += [c for c in causes if c not in result.unanswered]   # so Continue can finish them
+    note = unexplained_note(run.results_by_id) if run.plan.question_type == "driver" else ""
+    if note and note not in result.caveats:
+        result.caveats.insert(0, note)
     issues += writing
 
     run.result, run.provenance, run.draft = result, issues, None

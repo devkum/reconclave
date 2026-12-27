@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from html import escape
 
 from core.headers import column_header
+from core.provenance import places
 from core.naming import is_abbreviation, label, learn, value_text, words
 from core.formatting import format_change, format_period, format_pts, format_value
 from schemas.context import DatasetContext
@@ -92,6 +93,7 @@ def formatted_rows(result: ToolResult, context: DatasetContext | None = None,
 
 BREAKDOWN_ROWS = 6   # segments shown in a breakdown table; the rest are in the sources
 LIST_ROWS = 12       # rows shown for a trend or a top-N list
+LIST_COLUMNS = 6     # columns shown for a custom query, unless the finding cites more
 
 
 @dataclass
@@ -540,7 +542,41 @@ def one_row_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
                         numeric=[False, True], sources=[cid])
 
 
-def list_table(cid: str, r: ToolResult, context) -> SummaryTable:
+def cited_places(finding, cid: str, r: ToolResult) -> list[tuple[str, dict]]:
+    """(column, row) of every number a finding takes from this result, so its table can never hide them."""
+    values = [ref.value for ref in finding.numbers if ref.evidence == cid and ref.calculation is None] if finding else []
+    values += [i.value for ref in finding.numbers if ref.calculation for i in ref.calculation.inputs
+               if i.evidence == cid] if finding else []
+    found = [places(v, r) for v in values]
+    return [(p[0][0], p[0][2]) for p in found if p and p[0][2] is not r.summary]
+
+
+def shown_columns(r: ToolResult, cited: set[str]) -> list[str]:
+    """At most LIST_COLUMNS columns: the names, then what the finding cites, then the rest, in their own order."""
+    columns = [c for c in r.columns if c != "small_sample"]
+    names = [c for c in columns if any(isinstance(row.get(c), str) for row in r.rows)]
+    ranked = names[:2] + [c for c in columns if c in cited] + columns
+    keep = list(dict.fromkeys(ranked))[:max(LIST_COLUMNS, len(set(names[:2]) | cited))]
+    return [c for c in columns if c in keep]
+
+
+def shown_rows(r: ToolResult, cited: list[dict]) -> list[dict]:
+    """The first LIST_ROWS rows, plus any later row the finding cites."""
+    first = r.rows[:LIST_ROWS]
+    return first + [row for row in r.rows[LIST_ROWS:] if any(row is c for c in cited)]
+
+
+def even_decimals(values: list, texts: list[str], signed: bool = False) -> list[str]:
+    """The same number of decimals down a column of small numbers: 4, 3.89 and -0.02 read as 4.00, 3.89 and -0.02."""
+    numbers = [v for v in values if is_number(v)]
+    if not numbers or all(float(v).is_integer() for v in numbers) or any(abs(v) >= 1000 for v in numbers) or any(
+            t and not re.fullmatch(r"[+-]?[\d,]*\.?\d*", t) for v, t in zip(values, texts) if is_number(v)):
+        return texts
+    digits = 3 if max(abs(v) for v in numbers) < 0.1 else 2
+    return [f"{v:{'+' if signed and v else ''}.{digits}f}" if is_number(v) else t for v, t in zip(values, texts)]
+
+
+def list_table(cid: str, r: ToolResult, context, finding=None) -> SummaryTable:
     """Any other result: its first rows with numbers formatted (trend, top_n, run_sql, ...)."""
     if r.tool == "trend":
         summary = trend_table(cid, r, context)
@@ -558,13 +594,15 @@ def list_table(cid: str, r: ToolResult, context) -> SummaryTable:
         better = one_row_table(cid, r, context) or pivot_table(cid, r, context)
         if better:
             return better
-        keys = [c for c in r.columns if c not in ("small_sample",)][:6]
+        cited = cited_places(finding, cid, r)
+        keys = shown_columns(r, {c for c, _ in cited})
         header, title = [column_header(r, k) for k in keys], r.args.get("title") or humanize(r.tool)
     rows_in = r.rows
     if r.tool == "trend":   # A part-covered edge period (a 2-day week) would look like a collapse
         partial = set(r.summary.get("partial_periods_left_out", []))
         rows_in = [row for row in r.rows if row.get("period") not in partial]
-    shown = rows_in[-LIST_ROWS:] if r.tool == "trend" else rows_in[:LIST_ROWS]
+    shown = (rows_in[-LIST_ROWS:] if r.tool == "trend" else rows_in[:LIST_ROWS] if r.tool == "top_n" else
+             shown_rows(r, [row for _, row in cited]))
     formatted = formatted_rows(r, context, shown)
     if r.tool == "trend":
         for row in formatted:
@@ -578,6 +616,12 @@ def list_table(cid: str, r: ToolResult, context) -> SummaryTable:
                         row[k] = format_period(str(row[k])[:10], grain)
                 if grain == "week":
                     header[i] = re.sub(r"\s*(start|starting|begin|beginning)$", "", header[i], flags=re.I) or "Week"
+    if r.tool not in ("trend", "top_n"):
+        for k in keys:
+            signed = "change" in k or "effect" in k
+            for row, text in zip(formatted, even_decimals([x.get(k) for x in shown],
+                                                          [str(row.get(k, "")) for row in formatted], signed)):
+                row[k] = text
     rows = [[value_text(row.get(k, "")) for k in keys] for row in formatted]
     numeric = [any(isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool) for x in shown) for k in keys]
     note = f"Showing {len(shown)} of {r.row_count} rows." if r.row_count > len(shown) else ""
@@ -635,18 +679,31 @@ def finding_tables(finding, results: dict[str, ToolResult], context=None) -> lis
             if t:
                 tables.append(t)
     # A statistical check the finding cites gets its own small table ("Is the change real?").
-    from dashboard.stats_tables import stats_table
+    from dashboard.stats_tables import cause_tables, stats_table
     for cid in ids:
         if len(tables) >= 4:
             break
+        if results[cid].tool == "find_causes":
+            tables += cause_tables(cid, results[cid], context, [n.value for n in finding.numbers if n.evidence == cid])
+            continue
         extra = stats_table(cid, results[cid], context)
         if extra:
             tables.append(extra)
     if not tables:
         usable = [cid for cid in ids if results[cid].tool != "describe_table"]
         if usable:
-            tables.append(list_table(usable[0], results[usable[0]], context))
+            tables.append(list_table(usable[0], results[usable[0]], context, finding))
+    # Say once, under the last table, which date put the rows in these months.
+    dates = {results[cid].summary.get("dated_by") for t in tables for cid in t.sources if cid in results} - {None}
+    if len(dates) == 1 and tables:
+        tables[-1].note = (tables[-1].note + " " if tables[-1].note else "") + f"Months by {date_words(dates.pop())}."
     return tables
+
+
+def date_words(column: str) -> str:
+    """'orders.order_purchase_timestamp' -> 'order purchase date', 'users.created_at' -> 'created date'."""
+    name = re.sub(r"_?(timestamp|datetime|date|time|at|on)$", "", column.split(".")[-1].lower())
+    return f"{words(name)} date".strip()
 
 
 def table_html(t: SummaryTable) -> str:

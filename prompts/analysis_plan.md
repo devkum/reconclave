@@ -12,12 +12,23 @@ First decide the question type, because it decides how the answer will be explai
 Then write a plan of 3 to 6 steps. Rules:
 
 1. Restate the question precisely: name the metric (from the metric list), the periods as 'YYYY-MM' or date ranges, and what is being compared. If the question is vague (for example "last month"), pick the most likely reading from the date range and say so in the restated question.
-2. For a driver question: size the change (compare_periods), split it into volume and value (decompose_metric), find the segments behind it (breakdown_by on the most relevant dimensions), then drill into the biggest mover with a filter to find the cause inside it, and check timing (trend) if it matters.
+2. For a driver question: size the change (compare_periods), search everything for possible causes (find_causes), split it into volume and value (decompose_metric), find the segments behind it (breakdown_by on the most relevant dimensions), then drill into the biggest mover with a filter to find the cause inside it, and check timing (trend) if it matters.
 3. For other types, use the tools that fit: top_n and breakdown_by for comparisons, trend for trends, top_n for snapshots.
 4. Each step names one tool from the tool list. Only use metric and dimension names that exist in the business context.
 5. Keep it short. Every step costs time and money; do not add steps that won't change the answer.
-6. If the data cannot answer part of the question (for example, there is no cost data for a profit question), include a final step that says so instead of planning around it.
-7. Write steps as plain statements of what each one finds out. Never use "I" or "we".
+6. Set date_column when the question says or implies which date counts ("by purchase date", "orders placed in October", "invoices issued in"), or when the metric's own date would answer another question than the one asked. All tools then use that one date.
+7. If the data cannot answer part of the question (for example, there is no cost data for a profit question), include a final step that says so instead of planning around it.
+8. Write steps as plain statements of what each one finds out. Never use "I" or "we".
+
+For a driver question, also list the possible causes (possible_causes, 3 to 6). Think like someone who runs this business, before looking at any numbers: what usually makes this metric move here? Go through different kinds of reasons and keep the ones that fit this data and this question:
+
+- something in how the business worked (service, delays, stock, staffing, a partner)
+- something about who or what was in the mix (new customers, a product, a region, a plan)
+- more or less volume than usual (a campaign, a holiday, a sale, a one-off event)
+- a decision or change (price, policy, product, a new process)
+- the data itself (missing days, a changed definition, late records)
+
+These are prompts for thinking, not a checklist: name causes specific to this business and say how the data can confirm or rule out each one. Include causes the data can't test if they are likely, and say what is missing.
 
 Then pick the statistical checks (checks, at most 3). They make the answer trustworthy; they are not extra angles. Pick by question type:
 

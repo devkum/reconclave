@@ -47,7 +47,7 @@ CHARTS = {"charts": [{"finding": 1, "chart_type": "bar", "source": "t1", "x": "p
 REPORT = {"title": "Revenue fell in November", "key_takeaways": ["Revenue moved by {n1}.", "The cities are not checked."],
           "executive_summary": "Revenue changed by {n1} in November.",
           "recommendations": ["Find out which cities fell."]}
-AGENT_TURNS = [[text("Sizing the change."), tool("compare_periods", COMPARE)], submit_from_result]
+AGENT_TURNS = [[text("Sizing the change."), tool("compare_periods", COMPARE), tool("find_causes", COMPARE)], submit_from_result]
 
 
 @pytest.fixture
@@ -82,8 +82,10 @@ def test_click_through_every_stage(app):
 
     click(at, "Approve and continue")
     assert "Checkpoint 2" in at.title[0].value
-    switches = lambda: [t for t in at.toggle if t.label == "Approve this step"]
-    assert len(switches()) == 4
+    switches = lambda: [t for t in at.toggle if t.label == "Approve"]
+    assert len(switches()) == 4 and all(t.value for t in switches())   # Claude's fixes are pre-selected; Apply decides
+    click(at, "Clear all")
+    assert not any(t.value for t in switches())
     click(at, "Approve all steps")
     assert all(t.value for t in switches())
     switches()[3].set_value(False)   # leave the fourth off (= rejected)
@@ -103,7 +105,7 @@ def test_click_through_every_stage(app):
     assert all(t.value for t in switches())
     switches()[3].set_value(False)
     # An action of your own for an issue: keep the rows and flag them
-    actions = [b for b in at.selectbox if b.label == "Action"]
+    actions = [b for b in at.selectbox if b.label == "Your action"]
     assert len(actions) == len(at.session_state["state"].dq_report.issues)
     actions[0].set_value("flag")
     at.run()
@@ -111,6 +113,7 @@ def test_click_through_every_stage(app):
     click(at, "Apply the approved steps")
     state = at.session_state["state"]
     assert state.steps[3].status == "rejected"
+    assert state.steps[0].status == "rejected"   # your action for issue 1 replaced Claude's fix for it
     assert state.steps[-1].step_id == "u1" and state.steps[-1].output_table   # your action ran, last
     assert state.issue_actions[1]["action"] == "flag"
 
@@ -123,7 +126,7 @@ def test_click_through_every_stage(app):
     revert = next(b for b in at.button if b.label == "Revert")
     revert.click()
     at.run()
-    assert at.session_state["state"].steps[0].status == "reverted"
+    assert next(s for s in at.session_state["state"].steps if s.accepted or s.status == "reverted").status == "reverted"
 
 
 def test_question_plan_and_findings(app):
@@ -272,10 +275,10 @@ def test_sidebar_steps_warn_only_when_a_change_makes_later_steps_stale(app):
     assert "Checkpoint 2" in at.title[0].value and not at.warning
     assert at.session_state["test_llm"].calls == calls                   # no Claude call
     assert at.session_state["state"].analysis is not None                 # findings still there
-    assert all(t.value for t in at.toggle if t.label == "Approve this step")   # your switches, pre-filled
+    assert all(t.value for t in at.toggle if t.label == "Approve")   # your switches, pre-filled
 
     # A real change to the cleaning warns, names what it clears, and only then redoes it.
-    next(t for t in at.toggle if t.label == "Approve this step").set_value(False)
+    next(t for t in at.toggle if t.label == "Approve").set_value(False)
     at.run()
     click(at, "Apply the approved steps")
     assert any("clears the findings" in w.value for w in at.warning)

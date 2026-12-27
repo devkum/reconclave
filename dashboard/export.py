@@ -50,7 +50,9 @@ from core import database, sql_guard
 from core.naming import label
 from reports.style import BASE_CSS, font_css
 from schemas.context import DatasetContext, MetricDef
-from tools.base import ToolError, clean_value, join_keys, q, resolve_table
+from tools.base import (
+    ROW_DATE, ToolError, clean_value, dated_source, join_path, lookup_sql, q, reachable, resolve_table, table_date,
+)
 
 MAX_DIMENSIONS = 3   # filters beyond three make the cube (and the page) too big to be useful
 TOP_VALUES = 8       # values kept per dimension; the rest become "Other"
@@ -69,7 +71,7 @@ def metric_kind(m: MetricDef) -> str:
 
 def base_table(context: DatasetContext) -> str | None:
     """The table most metrics are on (and that has a time column): the dashboard is built around it."""
-    timed = {t.table for t in context.tables if t.time_column}
+    timed = {t.table for t in context.tables if table_date(context, t.table)}
     counts = {}
     for m in context.metrics:
         if m.table in timed:
@@ -79,31 +81,25 @@ def base_table(context: DatasetContext) -> str | None:
 
 def pick_dimensions(context: DatasetContext, table: str) -> list:
     """Up to MAX_DIMENSIONS dimension columns that live in, or join to, the base table."""
-    picked = []
-    for c in context.columns_with_role("dimension") + context.columns_with_role("status"):
-        if c.table != table:
-            try:
-                join_keys(context, table, c.table)
-            except ToolError:
-                continue
-        picked.append(c)
-        if len(picked) == MAX_DIMENSIONS:
-            break
-    return picked
+    found = [c for c in context.columns_with_role("dimension") + context.columns_with_role("status")
+             if reachable(context, table, c.table)]
+    steps = lambda c: 0 if c.table == table else max(1, len(join_path(context, table, c.table)))
+    # Own columns and direct joins keep their order; what needs a middle table comes after them.
+    return sorted(found, key=lambda c: steps(c) > 1)[:MAX_DIMENSIONS]
 
 
 def base_sql(con, context: DatasetContext, table: str, dims: list) -> str:
     """A WITH clause named base: the clean table plus columns dim0, dim1, ... (joined in when needed)."""
-    source = resolve_table(con, table)
+    source, _, _ = dated_source(con, context, table)
     selects, joins = ["m.*"], []
     for i, d in enumerate(dims):
         if d.table == table:
             selects.append(f"m.{q(d.column)} AS dim{i}")
         else:
-            m_key, d_key = join_keys(context, table, d.table)
-            joins.append(f"LEFT JOIN (SELECT {q(d_key)} AS k, ANY_VALUE({q(d.column)}) AS v "
-                         f"FROM {resolve_table(con, d.table)} GROUP BY {q(d_key)}) AS j{i} ON m.{q(m_key)} = j{i}.k")
-            selects.append(f"j{i}.v AS dim{i}")
+            path = join_path(context, table, d.table)
+            lookup, _ = lookup_sql(con, path, d.column)
+            joins.append(f"LEFT JOIN ({lookup}) AS j{i} ON m.{q(path[0][0])} = j{i}.join_key")
+            selects.append(f"j{i}.value AS dim{i}")
     return f"WITH base AS (SELECT {', '.join(selects)} FROM {source} AS m {' '.join(joins)})"
 
 
@@ -117,7 +113,7 @@ def run(con, sql: str) -> list[tuple]:
 
 def fact_tables(context: DatasetContext) -> list[str]:
     """Every table with a time column and at least one metric, most metrics first: one tab each."""
-    timed = {t.table for t in context.tables if t.time_column}
+    timed = {t.table for t in context.tables if table_date(context, t.table)}
     counts: dict[str, int] = {}
     for m in context.metrics:
         if m.table in timed:
@@ -130,7 +126,8 @@ def build_cube(context: DatasetContext, db_path: Path | None = None, table: str 
     table = table or base_table(context)
     if table is None:
         raise ValueError("No metric is on a table with a time column, so there is nothing to put over time.")
-    time_col = context.table(table).time_column
+    date_at = table_date(context, table)
+    time_col = date_at[1] if date_at[0] == table else ROW_DATE
     month = f"strftime(date_trunc('month', {q(time_col)}), '%Y-%m')"
     metrics = [m for m in context.metrics if m.table == table]
     skipped = [m.name for m in context.metrics if m.table != table]

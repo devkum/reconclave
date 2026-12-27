@@ -33,7 +33,7 @@ from core import stats
 from schemas.context import DatasetContext
 from tools.base import (
     ToolError, ToolResult, get_dimension, get_metric, metric_base_sql, parse_filters, parse_period, pct_change,
-    period_filter, q, resolve_table, run_query, time_column,
+    dated_source, period_filter, q, resolve_table, run_query, table_date, time_column,
 )
 from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, find_count_metric, turning_points
 
@@ -241,8 +241,10 @@ def mix_vs_rate(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
     """
     An average or rate moved. Did each group's own rate change (rate effect), or did the mix shift toward
     groups with higher or lower rates (mix effect)? The two add up exactly to the change.
-      mix effect  = sum over groups of (share in B - share in A) x rate in A
+      mix effect  = sum over groups of (share in B - share in A) x (rate in A - overall rate in A)
       rate effect = sum over groups of share in B x (rate in B - rate in A)
+    Measuring each group against the overall rate is what makes one group's own effect readable: a group
+    that grows only pulls the average down if its rate is below average.
     Shares are each group's share of the weight: rows for an AVG metric, otherwise the matching count
     (orders for average order value).
     """
@@ -274,18 +276,20 @@ def mix_vs_rate(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
     vb, _, _, _, s4 = _metric_value(con, context, m, period_b, fs)
     sql += [s3, s4]
     mix = rate = 0.0
+    middle = sum((r["weight_a"] or 0) / wa * (r["value_a"] or 0) for r in rows)   # the overall rate in A
     out = []
     for r in rows:
         sa, sb = (r["weight_a"] or 0) / wa, (r["weight_b"] or 0) / wb
         ra = r["value_a"] if r["value_a"] is not None else r["value_b"]
         rb = r["value_b"] if r["value_b"] is not None else ra
-        m_eff, r_eff = (sb - sa) * (ra or 0), sb * ((rb or 0) - (ra or 0))
+        m_eff, r_eff = (sb - sa) * ((ra or 0) - middle), sb * ((rb or 0) - (ra or 0))
         mix, rate = mix + m_eff, rate + r_eff
         out.append({"segment": r["segment"] if r["segment"] is not None else BLANK,
                     "share_a_pct": round(100 * sa, 2), "share_b_pct": round(100 * sb, 2),
                     "rate_a": r["value_a"], "rate_b": r["value_b"],
-                    "mix_effect": round(m_eff, 4), "rate_effect": round(r_eff, 4)})
-    out.sort(key=lambda r: abs(r["mix_effect"]) + abs(r["rate_effect"]), reverse=True)
+                    "mix_effect": round(m_eff, 4), "rate_effect": round(r_eff, 4),
+                    "total_effect": round(m_eff + r_eff, 4)})
+    out.sort(key=lambda r: abs(r["total_effect"]), reverse=True)
     rebuilt_a = sum(o["share_a_pct"] / 100 * (o["rate_a"] or 0) for o in out)
     exact = va is not None and abs(rebuilt_a - va) <= 0.01 * max(abs(va), 1e-9)
     change = (vb or 0) - (va or 0)
@@ -537,13 +541,13 @@ def _activity_table(con, context: DatasetContext, table: str, entity_column: str
     info = context.table(table)
     if info is None:
         raise ToolError(f"Unknown table '{table}'. Tables: {', '.join(t.table for t in context.tables)}.")
-    if not info.time_column:
+    if table_date(context, table) is None:
         raise ToolError(f"Table '{table}' has no time column, so activity over time can't be measured.")
-    source = resolve_table(con, table)
-    columns = {r[0] for r in con.execute(f"DESCRIBE {source}").fetchall()}
+    source, date_column, _ = dated_source(con, context, table)
+    columns = {r[0] for r in con.execute(f"DESCRIBE {resolve_table(con, table)}").fetchall()}
     if entity_column not in columns:
         raise ToolError(f"Table '{table}' has no column '{entity_column}'. Columns: {', '.join(sorted(columns))}.")
-    return source, info.time_column
+    return source, date_column
 
 
 def active_users(con: duckdb.DuckDBPyConnection, context: DatasetContext, table: str, entity_column: str,
@@ -697,7 +701,7 @@ def distribution(con: duckdb.DuckDBPyConnection, context: DatasetContext, column
     source = resolve_table(con, info.table)
     where = f"{q(col)} IS NOT NULL"
     if period:
-        tc = context.table(info.table).time_column
+        source, tc, _ = dated_source(con, context, info.table)
         s, e, _ = parse_period(period)
         where += f" AND {q(tc)} >= DATE '{s}' AND {q(tc)} < DATE '{e}'"
     c = q(col)

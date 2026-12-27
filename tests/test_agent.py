@@ -41,7 +41,9 @@ GOOD = [{"value": 50, "label": "revenue change %", "evidence": "t1"},
 def test_plan_is_one_call_with_context_and_tools(tiny_db, tiny_context):
     llm = FakeLLM(answers=[PLAN.model_dump()])
     plan = propose_plan("Why did revenue change in November?", tiny_context, llm, "claude-haiku-5-5", tiny_db)
-    assert plan == PLAN
+    # Code adds the scan for causes to every "why did it change" plan, right after the change is sized.
+    assert [s.tool for s in plan.steps] == ["compare_periods", "find_causes", "breakdown_by"]
+    assert [s for s in plan.steps if s.tool != "find_causes"] == PLAN.steps
     prompt = llm.prompts[0]
     assert "revenue" in prompt and "breakdown_by" in prompt
     assert "orders.order_date: 2026-10-01 to 2026-11-05" in prompt  # code tells Claude the date range
@@ -87,7 +89,7 @@ def test_untraced_number_is_sent_back_once_for_a_fix(tiny_db, tiny_context):
     run = run_analysis("Why?", PLAN, tiny_context, llm, "claude-haiku-5-5", tiny_db)
 
     feedback = llm.chat_requests[2]["messages"][-1]["content"][0]
-    assert feedback["is_error"] and "1600" in feedback["content"]
+    assert feedback["is_error"] and "1,600" in feedback["content"]
     assert run.stopped == "submitted" and run.provenance == []
 
 
@@ -101,7 +103,7 @@ def test_problems_left_after_the_fix_round_are_flagged_not_hidden(tiny_db, tiny_
     run = run_analysis("Why?", PLAN, tiny_context, llm, "claude-haiku-5-5", tiny_db)
     assert run.stopped == "submitted"
     assert any(i.severity == "error" and i.value == 1600 for i in run.provenance)
-    assert "could not be traced" in run.message
+    assert "could not be found" in run.message
 
 
 def test_tool_error_goes_back_to_claude_who_corrects_it(tiny_db, tiny_context):

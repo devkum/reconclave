@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+import config
 from schemas.analysis import CALCULATED, AnalysisResult, NumberRef, ProvenanceIssue
 from tools.base import ToolResult
 
@@ -41,7 +42,9 @@ def numbers_in(value: Any) -> list[float]:
 
 
 def result_numbers(result: ToolResult) -> list[float]:
-    return numbers_in(result.summary) + numbers_in(result.rows)
+    """Every number Claude could read in a result, how many rows it has ("27 states") and how many it was shown included."""
+    counts = [float(n) for n in {result.row_count, min(result.row_count, config.TOOL_RESULT_ROWS_FOR_AI)} if n]
+    return numbers_in(result.summary) + numbers_in(result.rows) + counts
 
 
 def rounds_to(claimed: float, actual: float) -> bool:
@@ -210,15 +213,16 @@ def trace(ref: NumberRef, results: dict[str, ToolResult], calculated: list[float
     if ref.calculation is None:
         source = results.get(ref.evidence)
         if source is None:
-            return Trace(False, problem=f"There is no tool call '{ref.evidence}'. Known: {', '.join(results) or 'none'}.")
+            return Trace(False, problem=f"{show(ref.value)} ('{ref.label}') cites '{ref.evidence}', which is not one "
+                                        f"of the results ({', '.join(results) or 'none'}).")
         if source.error:
-            return Trace(False, problem=f"Tool call {ref.evidence} failed, so it has no numbers.")
+            return Trace(False, problem=f"{show(ref.value)} ('{ref.label}') cites {ref.evidence}, a query that failed.")
         place = best_place(ref, source)
         if place is None:
             # Numbers can also sit deeper in a result (a list inside the summary).
             deep = next((v for v in result_numbers(source) if close_enough(ref.value, v)), None)
             if deep is None:
-                return Trace(False, problem=f"{ref.value} ('{ref.label}') does not appear in the result of {ref.evidence}.")
+                return Trace(False, problem=f"{show(ref.value)} ('{ref.label}') is not in the result of {ref.evidence}.")
             return Trace(True, how=f"read from {ref.evidence}", value=deep)
         column, value, record = place
         return Trace(True, how=tool_calculation(column, value, record, source) or f"read from {ref.evidence}", value=value)
@@ -313,8 +317,9 @@ def check_findings(result: AnalysisResult, tool_results: dict[str, ToolResult]) 
     issues: list[ProvenanceIssue] = []
     for n, finding in enumerate(result.findings, start=1):
         issues += listed_issues(n, finding.numbers, tool_results)
+        rows = [float(tool_results[s].row_count) for ref in finding.numbers for s in ref.sources if s in tool_results]
         issues += text_issues(n, f"{finding.headline} {finding.detail} {finding.next_check}",
-                              [ref.value for ref in finding.numbers], tool_results)
+                              [ref.value for ref in finding.numbers], tool_results, allowed=rows)
 
     # The answer and the data notes may use any number a finding lists, or their own list.
     issues += listed_issues(0, result.other_numbers, tool_results)

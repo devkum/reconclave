@@ -24,6 +24,7 @@ from datetime import datetime
 import config
 from core import database
 from core.cleaning import FLAG_PREFIX
+from core.issue_actions import FIX, issue_name, issues_fixed
 
 
 def step_effect(step, flag_added: bool) -> dict:
@@ -33,6 +34,21 @@ def step_effect(step, flag_added: bool) -> dict:
         return {"rows_dropped": 0, "rows_flagged": changed, "rows_filled_or_changed": 0}
     dropped = max(0, before - after)
     return {"rows_dropped": dropped, "rows_flagged": 0, "rows_filled_or_changed": max(0, changed - dropped)}
+
+
+def left_alone(state) -> list[str]:
+    """Every issue nothing was done about, by name, with the reason."""
+    if state.dq_report is None:
+        return []
+    reasons = {x.issue_number: x.reason for x in state.not_fixed}
+    handled = {n for s in state.steps if s.output_table for n in s.fixes_issues}
+    lines = []
+    for n, i in enumerate(state.dq_report.issues, start=1):
+        if n in handled or state.issue_actions.get(n, {}).get("action", "leave") not in ("leave", FIX):
+            continue
+        reason = reasons.get(n) or i.recommendation_reason or "Left as it is by your choice."
+        lines.append(f"- {issue_name(i)}, {i.table}, {i.rows_affected:,} rows (issue {n}): {reason}")
+    return lines
 
 
 def log_rows(state, con) -> list[dict]:
@@ -49,6 +65,7 @@ def log_rows(state, con) -> list[dict]:
         rows.append({
             "step": s.step_id, "table": s.table, "title": s.title,
             "proposed_by": "you" if s.step_id.startswith("u") else "Claude",
+            "fixes": issues_fixed(s, state.dq_report.issues) if state.dq_report else "",
             "decision": s.status, "applied": "yes" if s.output_table else "no",
             "rows_before": s.rows_before if s.output_table else "", "rows_after": s.rows_after if s.output_table else "",
             **effect, "why": s.why, "sql": s.sql,
@@ -71,6 +88,8 @@ def markdown_log(state, rows: list[dict]) -> str:
         state_word = "applied" if r["applied"] == "yes" else f"not applied ({r['decision']})"
         lines.append(f"### {r['step']}. {r['title']} ({r['table']}, proposed by {r['proposed_by']}, {state_word})")
         lines.append("")
+        if r["fixes"]:
+            lines += [f"Fixes: {r['fixes']}", ""]
         if r["why"]:
             lines.append(r["why"])
             lines.append("")
@@ -79,9 +98,9 @@ def markdown_log(state, rows: list[dict]) -> str:
                          f"filled or changed: {r['rows_filled_or_changed']:,}")
             lines.append("")
         lines += ["```sql", r["sql"], "```", ""]
-    if state.not_fixed:
-        lines += ["## Issues left alone on purpose", ""]
-        lines += [f"- Issue {x.issue_number}: {x.reason}" for x in state.not_fixed]
+    left = left_alone(state)
+    if left:
+        lines += ["## Issues left as they are", "", *left]
         lines.append("")
     lines += ["## Flag columns", "",
               f"Columns starting with `{FLAG_PREFIX}` mark rows you chose to keep and flag (true = the row had "
@@ -101,7 +120,7 @@ def clean_data_zip(state) -> bytes:
             z.writestr(f"{name}.csv", df.to_csv(index=False))
         rows = log_rows(state, con)
         out = io.StringIO()
-        fields = ["step", "table", "title", "proposed_by", "decision", "applied", "rows_before", "rows_after",
+        fields = ["step", "table", "title", "fixes", "proposed_by", "decision", "applied", "rows_before", "rows_after",
                   "rows_dropped", "rows_flagged", "rows_filled_or_changed", "why", "sql", "original_sql", "error"]
         writer = csv.DictWriter(out, fieldnames=fields)
         writer.writeheader()

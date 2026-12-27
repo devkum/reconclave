@@ -40,6 +40,7 @@ from tools.base import (
 from tools.generic import BLANK
 
 KINDS = ("double_count", "unconfirmed_total")
+CAPPED = (*KINDS, "parts_mismatch", "mixed_dates", "unexplained")   # a finding with one of these can't be established
 # Different words for the same thing: "customers" may well be what the data calls account_id. Users are
 # left out, because one account can have many.
 PEOPLE = {"account", "customer", "client", "subscriber", "buyer", "shopper"}
@@ -438,15 +439,15 @@ def unique_count_issues(result: AnalysisResult, results: dict[str, ToolResult], 
 
 def limit_confidence(result: AnalysisResult, issues: list[ProvenanceIssue]) -> list[int]:
     """
-    A finding whose total did not pass can't be "established": it becomes "likely". Changes the
+    A finding whose total did not pass, or whose pieces don't fit together, can't be "established": it becomes "likely". Changes the
     findings in place, says so in the issue the reviewer reads, and returns the finding numbers changed.
     """
     lowered = []
     for i in issues:
-        if i.kind in KINDS and i.finding and result.findings[i.finding - 1].confidence == "established":
+        if i.kind in CAPPED and i.finding and result.findings[i.finding - 1].confidence == "established":
             result.findings[i.finding - 1].confidence = "likely"
             lowered.append(i.finding)
     for i in issues:
-        if i.kind in KINDS and i.finding in lowered:
+        if i.kind in CAPPED and i.finding in lowered:
             i.problem += " Code lowered the confidence from Established to Likely."
     return lowered

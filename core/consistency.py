@@ -1,0 +1,177 @@
+"""
+core/consistency.py: do the pieces of an analysis fit together? No AI here.
+
+core/provenance.py proves each number is in the result it cites. A finding can pass that and still
+be wrong, when two correct numbers don't belong together. This file checks for that:
+
+  parts and total   effects per group must add up to the change they claim to split. And an
+                    average can't be split by hand at all: share x average makes every big group look
+                    like a driver, so it has to come from mix_vs_rate or find_causes.
+  one date          a change by order date can't be explained with groups by review date
+  what is left      if the strongest group explains only a third of a change, no finding may present
+                    the reason as established
+  causes            every possible cause in the approved plan gets a verdict
+
+A finding that fails one of the first three goes back to Claude once and can't be "established".
+
+Analogy: ticking each figure in a memo to its schedule, then checking that the schedules agree
+with each other.
+"""
+
+import re
+
+import sqlglot
+from sqlglot import exp
+
+import config
+from core.provenance import is_plain_number, show
+from schemas.analysis import AnalysisPlan, AnalysisResult, Finding, ProvenanceIssue
+from schemas.context import DatasetContext
+from tools.base import ToolResult
+from tools.cause_tools import MAIN_CAUSE_PCT
+
+EFFECT = re.compile(r"(^|_)(effect|contribution|impact)(_|$)", re.IGNORECASE)
+TOTAL_ROW = re.compile(r"^(grand )?(total|all|overall)\b", re.IGNORECASE)
+CAUSAL = re.compile(r"\b(explain\w*|caus\w+|because|due to|drove|driven|driver|behind|led to|reason)\b", re.IGNORECASE)
+SPLITS = ("mix_vs_rate", "find_causes", "breakdown_by")
+
+
+def cited(finding: Finding, results: dict[str, ToolResult]) -> dict[str, ToolResult]:
+    """The usable results a finding rests on, by call id."""
+    ids = dict.fromkeys(s for ref in finding.numbers for s in ref.sources)
+    return {i: results[i] for i in ids if i in results and not results[i].error}
+
+
+# ---------------------------------------------------------------------------
+# Parts and total
+# ---------------------------------------------------------------------------
+
+def known_changes(results: dict[str, ToolResult], context: DatasetContext) -> list[tuple[str, float, bool]]:
+    """(call id, change, does the metric add up across groups) for every change a tool measured without a filter."""
+    found = []
+    for cid, r in results.items():
+        metric = context.metric(str(r.args.get("metric") or ""))
+        if r.error or metric is None or r.args.get("filters"):
+            continue
+        for key in ("change", "total_change", "pct_change", "total_pct_change"):
+            if is_plain_number(r.summary.get(key)):
+                found.append((cid, float(r.summary[key]), metric.additive))
+    return found
+
+
+def effect_sums(r: ToolResult) -> dict[str, float]:
+    """The sum of each effect column in a custom query, without its total row. Empty if rows are missing."""
+    if r.tool != "run_sql" or r.row_count != len(r.rows) or len(r.rows) < 2:
+        return {}
+    rows = [row for row in r.rows if not any(isinstance(v, str) and TOTAL_ROW.match(v) for v in row.values())]
+    return {c: sum(float(row[c]) for row in rows if is_plain_number(row.get(c))) for c in r.columns
+            if EFFECT.search(c) and any(is_plain_number(row.get(c)) for row in rows)}
+
+
+def part_problem(finding: Finding, results: dict[str, ToolResult], context: DatasetContext) -> str:
+    changes = known_changes(results, context)
+    own = cited(finding, results)
+    if not changes or any(r.tool in SPLITS for r in own.values()):
+        return ""
+    for cid, r in own.items():
+        for column, total in effect_sums(r).items():
+            slack = 0.0006 * len(r.rows)   # each part may be rounded to 3 decimals
+            match = [c for c in changes if abs(abs(total) - abs(c[1])) <= max(slack, 0.02 * abs(c[1]))]
+            if not match:
+                other, change, _ = changes[0]
+                return (f"The parts in {cid} ('{column}') add up to {show(round(total, 4))}, but the change they should "
+                        f"split is {show(change)} ({other}). They measure something else, or some parts are missing.")
+            if not match[0][2]:
+                return (f"{cid} splits the change in an average by hand ('{column}'). Share times average makes every "
+                        "big group look like a driver. Take each group's effect from mix_vs_rate, or from find_causes.")
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# One date
+# ---------------------------------------------------------------------------
+
+def sql_dates(sql: str, context: DatasetContext) -> tuple[set[str], set[str]]:
+    """(the tables a query reads, the date columns it uses), by their names in the semantic layer."""
+    try:
+        tree = sqlglot.parse_one(sql, read="duckdb")
+    except sqlglot.errors.ParseError:
+        return set(), set()
+    tables = {t.name.lower().removeprefix(config.CLEAN_TABLE_PREFIX) for t in tree.find_all(exp.Table)}
+    columns = {c.name.lower() for c in tree.find_all(exp.Column)}
+    return tables, {d.split(".")[1] for d in context.date_columns()
+                    if d.split(".")[0].lower() in tables and d.split(".")[1].lower() in columns}
+
+
+def date_problem(finding: Finding, results: dict[str, ToolResult], context: DatasetContext) -> str:
+    own = cited(finding, results)
+    for tool_id, r in own.items():
+        by, metric = r.summary.get("dated_by"), context.metric(str(r.args.get("metric") or ""))
+        if not by or metric is None:
+            continue
+        for cid, query in own.items():
+            if query.tool != "run_sql":
+                continue
+            tables, dates = sql_dates(str(query.args.get("sql", "")), context)
+            if metric.table.lower() in tables and dates and by.split(".")[1] not in dates:
+                return (f"{tool_id} puts rows in months by {by}, but {cid} uses {', '.join(sorted(dates))}. The two can't "
+                        f"explain each other. Use {by} in both.")
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# What is left to explain, and the causes in the plan
+# ---------------------------------------------------------------------------
+
+def scans(results: dict[str, ToolResult]) -> list[ToolResult]:
+    """The cause scans of the whole change (a scan inside one group says nothing about the total)."""
+    return [r for r in results.values() if r.tool == "find_causes" and not r.error and not r.args.get("filters")]
+
+
+def best_explained(results: dict[str, ToolResult]) -> float | None:
+    """How much of the change the strongest group explains, in %. None if nothing was scanned."""
+    found = [r.summary.get("top_explained_pct") for r in scans(results)]
+    return max((f for f in found if f is not None), default=None)
+
+
+def unexplained_problem(finding: Finding, results: dict[str, ToolResult]) -> str:
+    best = best_explained(results)
+    if best is None or best >= MAIN_CAUSE_PCT or not CAUSAL.search(f"{finding.headline} {finding.detail}"):
+        return ""
+    return (f"This gives a reason for the change, but the strongest group found explains only {best:g}% of it. Say that "
+            "most of the change is unexplained, or find a cause that explains more.")
+
+
+def fit_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext) -> list[ProvenanceIssue]:
+    """Findings whose pieces don't fit together. The last check only matters for what claims to be established."""
+    issues = []
+    for n, f in enumerate(result.findings, start=1):
+        checks = [("parts_mismatch", part_problem(f, results, context)), ("mixed_dates", date_problem(f, results, context))]
+        if f.confidence == "established":
+            checks.append(("unexplained", unexplained_problem(f, results)))
+        issues += [ProvenanceIssue(finding=n, value="", evidence="", kind=kind, severity="warning", problem=problem)
+                   for kind, problem in checks if problem]
+    return issues
+
+
+def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
+    """What is missing from the work on causes: the scan, or a verdict for a cause in the approved plan."""
+    problems = []
+    if any(s.tool == "find_causes" for s in plan.steps) and not any(r.tool == "find_causes" for r in results.values()):
+        problems.append("The cause scan (find_causes) in the plan was never run.")
+    verdicts = {c.number: c for c in result.causes}
+    for n, cause in enumerate(plan.possible_causes, start=1):
+        v = verdicts.get(n)
+        if v is None:
+            problems.append(f"Possible cause {n} has no verdict: {cause.cause}")
+        elif v.verdict != "cant_tell" and not any(e in results and not results[e].error for e in v.evidence):
+            problems.append(f"Possible cause {n} is '{v.verdict}' without a tool result that shows it: {cause.cause}")
+    return problems
+
+
+def unexplained_note(results: dict[str, ToolResult]) -> str:
+    """A data note, written by code, when most of a change has no explanation in the data."""
+    best = best_explained(results)
+    if best is None or best >= MAIN_CAUSE_PCT:
+        return ""
+    return (f"Most of the change is still unexplained: the strongest single group in the data accounts for {best:.0f}% of it.")

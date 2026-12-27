@@ -470,6 +470,38 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
   row. A good column name says everything; a good header says only what the title doesn't.
 - **Limit:** code checks the form of a header, not whether it describes the column correctly.
 
+### D53. One date for the whole analysis
+- **Chose:** the analysis plan names one date, taken from the question ("by purchase date") and editable at
+  checkpoint 3. Every tool uses it, also when it sits in another table, and joins can pass through a middle table
+  (reviews to orders to customers). Results show which date they used.
+- **Considered:** each metric keeping its own date; asking for the right date in the prompt.
+- **Why:** in a real run the total used the review date (-0.07) and the split by state used the purchase date
+  (-0.21). Both numbers were traced, and together they told a wrong story.
+
+### D54. The parts of a finding must fit together
+- **Chose:** code compares the pieces a finding cites with the total change it explains, and the dates behind them
+  (core/consistency.py). A mismatch goes back to Claude; if it stays, the finding can't be "Established".
+- **Why:** tracing proves each number, not that the numbers belong together. "Rio more than explains the drop"
+  should have stopped the finding by itself.
+
+### D55. "Why" questions: Claude suggests causes, code scans for the rest
+- **Chose:** Claude writes a list of possible causes for each question, editable at checkpoint 3, and gives each a
+  verdict: supported, ruled out or can't tell. Separately, find_causes needs no list: it recalculates the change
+  without each approved group, finds unusual days, and shows which other metrics moved more than they usually do.
+  Groups are ranked by how much they explain beyond their size, so the biggest segment doesn't win by default.
+  If the best group explains under half, code writes that in the data notes. Claude may also propose helper
+  columns at checkpoint 1 (such as "Late" or "On time") so a cause hidden in two dates becomes a group.
+- **Considered:** fixed instructions per kind of data (check late deliveries, check daily spikes).
+- **Why:** a fixed list always misses the next case and has to be written again for every business.
+- **Limit:** it can only find causes that are in the data, and leaving a group out shows a link, not proof.
+  Black Friday is Claude's knowledge; the data only shows an unusual day.
+
+### D56. The cleaning page shows decisions, not a list of issues
+- **Chose:** issues with a suggested change come first, each with its name, the reason and the action. Issues to
+  leave alone are folded into one group, and the full table is one click away. Steps name the issues they fix.
+- **Considered:** the full table on top, with steps referring to "Issue 9".
+- **Why:** nobody remembers an issue by its number, and 19 of 23 issues in a real run needed no decision.
+
 
 ## Cost controls
 

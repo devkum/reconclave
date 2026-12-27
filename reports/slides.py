@@ -56,7 +56,8 @@ from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers
 from core.naming import learn, words
 from core.writing import short, short_check
-from dashboard.charts import bridge, bridge_range, chart_rows, is_change, is_number, series_name, unit_for
+from dashboard.charts import (bar_label, bridge, bridge_range, chart_rows, is_change, is_number, series_name,
+                              small_decimals, unit_for)
 from dashboard.tables import SummaryTable, finding_tables, formatted_rows, humanize
 from schemas.report import ChartSpec, ReportDraft
 
@@ -360,6 +361,9 @@ def excel_format(values: list, unit: str) -> str:
         return '#,##0.0,,"M"'
     if biggest >= 1e4:
         return '#,##0.0,"K"'
+    whole = all(float(v).is_integer() for v in values if is_number(v))
+    if biggest < 100 and not whole:   # scores, ratios and small effects need their decimals: 4.11, -0.071
+        return "0." + "0" * (small_decimals(values, unit) or 2)
     return "#,##0"
 
 
@@ -479,7 +483,7 @@ def add_chart(slide, spec: ChartSpec, result, context, left, top, height):
     data = CategoryChartData()
     short = spec.x == "period" and grain in ("day", "week") and len(rows) > 12
     data.categories = [short_date(r.get(spec.x)) if short else
-                       format_period(r.get(spec.x), grain) if spec.x == "period" else str(r.get(spec.x)) for r in rows]
+                       bar_label(r, spec.x, grain) for r in rows]
     values_all = []
     for col in spec.y:
         values = [r.get(col) if is_number(r.get(col)) else None for r in rows]
@@ -595,6 +599,13 @@ def column_widths(t: SummaryTable, width) -> list[Emu]:
     if not text_cols or left < Inches(1.0) * len(text_cols):   # very wide tables: share evenly
         return [E(width / cols)] * (cols - 1) + [E(width - E(width / cols) * (cols - 1))]
     weights = {c: max(6, min(40, max([len(str(t.header[c]))] + [len(str(r[c])) for r in t.rows]))) for c in text_cols}
+    # Room to spare: widen the number columns until their headers fit on one line ("Same weekday, typical").
+    spare = left - sum(E(w * per_char + CELL_PAD) for w in weights.values())
+    wanted = {c: max(0, len(str(t.header[c])) * per_char + CELL_PAD + Inches(0.05) - w) for c, w in need.items()}
+    if spare > 0 and sum(wanted.values()) > 0:
+        part = min(1, spare / sum(wanted.values()))
+        need = {c: E(w + wanted[c] * part) for c, w in need.items()}
+        left = width - sum(need.values())
     total = sum(weights.values())
     widths = [need[c] if c in need else E(left * weights[c] / total) for c in range(cols)]
     widths[-1] = E(width - sum(widths[:-1]))
@@ -860,6 +871,8 @@ def finding_slide(deck: Deck, state, n: int, spec: ChartSpec | None) -> None:
     if spec is not None:
         drawn = add_chart(slide, spec, results[spec.source], state.context, MARGIN, top, bottom - top - Inches(0.35))
         note = drawn[1] if drawn else ""
+        if drawn and spec.y == ["explained_pct"]:   # say what the percentages are of
+            note = "How much of the change goes away without each group. Groups overlap, so they don't add up to 100%."
     elif tables:
         # The table's own title says what the rows are, so the headers can stay short.
         title_h = max(Inches(0.35), text_height(tables[0].title, SIZE_BODY + 1, LEFT_W, char_w=0.55))
