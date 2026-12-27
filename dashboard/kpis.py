@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from core import database
+from core.formatting import even_decimals, format_value
 from schemas.context import DatasetContext
 from tools.base import resolve_table, table_date
 from tools.registry import run_tool
@@ -33,6 +34,12 @@ class KPI:
     value_b: float | None
     pct_change: float | None
     sql: list[str] = field(default_factory=list)
+
+    @property
+    def texts(self) -> list[str]:
+        """The value before and after as people read them, with the same number of decimals ('4.11', '3.90')."""
+        values = [self.value_a, self.value_b]
+        return even_decimals(values, [format_value(v, self.unit) for v in values])
 
 
 def month_label(d: date) -> str:
@@ -63,13 +70,16 @@ def latest_complete_months(context: DatasetContext, db_path: Path | None = None)
 
 
 def kpi_cards(context: DatasetContext, db_path: Path | None = None, logger=None,
-              periods: tuple[str, str] | None = None) -> list[KPI]:
-    """One KPI per metric (at most MAX_CARDS, additive totals first), for the latest complete month vs the one before."""
+              periods: tuple[str, str] | None = None, first: str = "") -> list[KPI]:
+    """
+    One KPI per metric (at most MAX_CARDS), for the latest complete month vs the one before. The metric the
+    question is about comes first, then the additive totals.
+    """
     periods = periods or latest_complete_months(context, db_path)
     if periods is None:
         return []
     a, b = periods
-    metrics = sorted(context.metrics, key=lambda m: not m.additive)[:MAX_CARDS]
+    metrics = sorted(context.metrics, key=lambda m: (m.name != first, not m.additive))[:MAX_CARDS]
     cards = []
     for m in metrics:
         result = run_tool("compare_periods", {"metric": m.name, "period_a": a, "period_b": b}, context, db_path, logger)

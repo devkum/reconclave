@@ -31,6 +31,7 @@ budget cap for the run, and a live cost meter.
 """
 
 import json
+import re
 
 import pandas as pd
 import streamlit as st
@@ -41,9 +42,9 @@ import orchestrator
 from core.export_clean import clean_data_zip
 from core import cleaning, preview
 from core.issue_actions import FIX, action_sql, actions_for, build_step, issue_name, issues_fixed, label_for
-from core.formatting import format_value, tidy_numbers, unit_from_label
+from core.formatting import format_period, format_value, tidy_numbers, unit_from_label
 from core.ingestion import is_date_type
-from core.naming import label
+from core.naming import label, words
 from core.provenance import trace_all
 from core.writing import short, short_check
 from agents.report_agent import check_draft, fill
@@ -56,7 +57,7 @@ from agents.viz_agent import candidate_specs
 from core.llm import LLM, LLMError
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
 from reports.builder import cause_rows
-from dashboard.tables import finding_tables, formatted_rows, table_html, tables_html
+from dashboard.tables import SummaryTable, finding_tables, formatted_rows, table_html, tables_html
 from schemas.analysis import CHECKS, QUESTION_TYPES, AnalysisPlan
 from data.generate_ecommerce import generate
 from data.generate_saas import generate as generate_saas
@@ -87,6 +88,8 @@ section[data-testid='stSidebar'] button[kind='tertiary'] {justify-content: flex-
 .step.locked {opacity: 0.45;}
 /* Step headers inside cards: no link icon on hover. */
 h5 [data-testid="stHeaderActionElements"] { display: none; }
+/* The line between items of a list. */
+.item-line {border-top: 1px solid rgba(128,128,128,0.22);}
 /* An issue that needs a decision has an orange edge. */
 [class*="st-key-decide_"] {border-left: 3px solid #F08A24 !important;}
 /* Buttons: the main action on a page is filled orange with dark text; every other
@@ -1065,9 +1068,131 @@ def fit_height(text: str, chars_per_line: int = 90) -> int:
     return max(68, 26 * lines + 30)
 
 
+# ---------------------------------------------------------------------------
+# A list you can read first and edit second (plan steps, possible causes)
+# ---------------------------------------------------------------------------
+# A grid cuts long sentences off at the edge of a cell. Here every item shows its full text, and
+# only the one you press Edit on turns into input boxes.
+
+def item_key(name: str, *parts) -> str:
+    return "_".join(str(p) for p in ("list", name, ss.version, *parts))
+
+
+def keep_edit(name: str, fields: dict[str, str]) -> None:
+    """Take over what is typed in the open item, and close it. The first field is the text; without it the item goes."""
+    items, n = ss[item_key(name)], ss.get(item_key(name, "open"))
+    if n is not None and n < len(items):
+        items[n] = {**items[n], **{f: ss.get(item_key(name, f, n), items[n].get(f)) or "" for f in fields}}
+        if not items[n][next(iter(fields))].strip():
+            items.pop(n)
+    ss[item_key(name, "open")] = None
+
+
+def list_action(name: str, fields: dict[str, str], action: str, item: dict | None = None) -> None:
+    """A button of the list was pressed. Anything typed in another open item is kept, except when you cancel."""
+    items, place = ss[item_key(name)], item_key(name, "open")
+    if action == "cancel":
+        if not item.get(next(iter(fields)), "").strip():   # a new item that was never filled in
+            items.remove(item)
+        ss[place] = None
+        return
+    keep_edit(name, fields)
+    if action == "remove":
+        items[:] = [i for i in items if i is not item]
+    elif action == "edit":
+        ss[place] = next((n for n, i in enumerate(items) if i is item), None)
+    elif action == "add":
+        items.append({"added": True, **dict.fromkeys(fields, "")})
+        ss[place] = len(items) - 1
+
+
+def item_list(name: str, start: list[dict], fields: dict[str, str], details, add: str, choices: dict[str, list] | None = None,
+              show=lambda item: True) -> list[dict]:
+    """
+    Draw the list and return its items as they stand, an open edit included. fields: {field: its label}, the first
+    is the main sentence. details(item): the grey lines under it. choices: {field: options} for a drop-down.
+    """
+    items = ss.setdefault(item_key(name), [dict(i) for i in start])
+    main, opened, number = next(iter(fields)), ss.get(item_key(name, "open")), 0
+    result = []
+    with st.container(border=True, key=item_key(name, "box")):
+        for n, item in enumerate(items):
+            if not show(item):
+                result.append(item)
+                continue
+            number += 1
+            if number > 1:
+                st.html("<div class='item-line'></div>")
+            if n == opened:
+                typed = {}
+                for f, words_ in fields.items():
+                    key, now = item_key(name, f, n), item.get(f) or ""
+                    if choices and f in choices:
+                        options = choices[f]
+                        typed[f] = st.selectbox(words_, options, index=options.index(now) if now in options else 0, key=key)
+                    else:
+                        typed[f] = st.text_area(words_, now, key=key, height=68)
+                save, cancel, _ = st.columns([1, 1, 8])
+                save.button("Save", key=item_key(name, "save", n), type="primary", width="stretch",
+                            on_click=keep_edit, args=(name, fields))
+                cancel.button("Cancel", key=item_key(name, "cancel", n), width="stretch",
+                              on_click=list_action, args=(name, fields, "cancel", item))
+                result.append({**item, **typed})
+                continue
+            left, edit, remove = st.columns([10, 1, 1.25], vertical_alignment="center")
+            grey = "".join(f"  \n:gray[{md_safe(d)}]" for d in details(item) if d)
+            left.markdown(f"**{number}. {md_safe(item[main])}**{grey}")
+            for column, words_, action in ((edit, "Edit", "edit"), (remove, "Remove", "remove")):
+                column.button(words_, key=item_key(name, action, n), type="tertiary",
+                              on_click=list_action, args=(name, fields, action, item))
+            result.append(item)
+        if not number:
+            st.caption("Nothing here yet.")
+    st.button(add, icon=":material/add:", key=item_key(name, "add"), on_click=list_action, args=(name, fields, "add"))
+    return [i for i in result if (i.get(main) or "").strip()]
+
+
+def md_safe(text: str) -> str:
+    """Text shown inside markdown: brackets and symbols that would change its look are written literally."""
+    return re.sub(r"([\\\[\]*_`$~#<>|])", r"\\\1", str(text))
+
+
+STEP_FIELDS = {"step": "What this step finds out", "tool": "Tool"}
+CAUSE_FIELDS = {"cause": "Possible cause", "expect": "What we'd see if it is true", "test": "How we test it"}
+
+
+def tool_words(tool: str) -> str:
+    return f"Tool: {words(tool)}" if tool != CLAUDE_DECIDES else "Tool: Claude decides"
+
+
+def causes_section(plan: AnalysisPlan) -> list[dict]:
+    """The possible causes: those the data can test as an editable list, the others below it with what is missing."""
+    st.subheader("Possible causes to test")
+    st.caption("What could be behind the change, in Claude's view of your business. Each one gets a verdict. Code also "
+               "searches every group and metric for causes nobody listed.")
+    if plan.facts:
+        with st.expander("What code measured before Claude wrote this list"):
+            for fact in plan.facts:
+                st.markdown(f"- {md_safe(fact)}")
+    causes = item_list(
+        "causes", [c.model_dump() for c in plan.possible_causes], CAUSE_FIELDS,
+        lambda c: [f"If true: {c['expect']}" if c.get("expect") else "", f"How we test it: {c['test']}" if c.get("test") else ""],
+        "Add a cause", show=lambda c: c.get("testable", True))
+    untestable = [c for c in causes if not c.get("testable", True)]
+    if untestable:
+        st.markdown("**Can't be tested with this data**")
+        with st.container(border=True):
+            for n, c in enumerate(untestable):
+                left, remove = st.columns([11, 1.25], vertical_alignment="center")
+                left.markdown(f"{md_safe(c['cause'])}  \n:gray[{md_safe(c['test'])} The report will say so.]")
+                remove.button("Remove", key=item_key("causes", "drop", n), type="tertiary",
+                              on_click=list_action, args=("causes", CAUSE_FIELDS, "remove", c))
+    return causes
+
+
 def stage_plan() -> None:
     st.title("7. Checkpoint 3: review the analysis plan")
-    st.write("This is what the agent intends to do. Edit, add or delete steps, then approve. The agent works "
+    st.write("This is what the agent intends to do. Change what you like, then approve. The agent works "
              "through your own instructions first, then the plan. Every number it reports is checked against the "
              "tool result it came from.")
     st.caption(f"Step cap: about {config.TOOL_CALLS_PER_ITEM} tool calls per step and per instruction of yours, plus "
@@ -1092,23 +1217,12 @@ def stage_plan() -> None:
         "Statistical checks", list(CHECKS), default=[c for c in plan.checks if c in CHECKS], key=f"checks_{v}",
         format_func=lambda c: CHECKS[c].split(" (")[0], help=term("statistical_checks"),
         placeholder="None: no statistical checks for this question")
-    st.caption("Edit, add or delete steps. Leave the tool as \"Claude decides\" if you are not sure which one fits.")
-    steps = st.data_editor(
-        pd.DataFrame([{"step": s.step, "tool": s.tool or CLAUDE_DECIDES} for s in plan.steps]),
-        key=f"steps_{v}", num_rows="dynamic", hide_index=False, width="stretch",
-        column_config={"step": st.column_config.TextColumn(width="large", required=True),
-                       "tool": st.column_config.SelectboxColumn(options=[CLAUDE_DECIDES, *TOOLS], default=CLAUDE_DECIDES)},
-    )
-    causes = pd.DataFrame(columns=["cause", "test"])
-    if qtype == "driver":
-        st.subheader("Possible causes to test")
-        st.caption("What could be behind the change, in Claude's view of your business. Edit, add or delete rows. Each one gets "
-                   "a verdict, and code also searches every group and metric for causes nobody listed.")
-        causes = st.data_editor(
-            pd.DataFrame([c.model_dump() for c in plan.possible_causes], columns=["cause", "test"]),
-            key=f"causes_{v}", num_rows="dynamic", hide_index=True, width="stretch",
-            column_config={"cause": st.column_config.TextColumn("Possible cause", width="medium", required=True),
-                           "test": st.column_config.TextColumn("How the data can test it", width="large")})
+    st.subheader("Steps")
+    st.caption("Edit, add or remove steps. Leave the tool as \"Claude decides\" if you are not sure which one fits.")
+    steps = item_list("steps", [{"step": s.step, "tool": s.tool or CLAUDE_DECIDES} for s in plan.steps], STEP_FIELDS,
+                      lambda s: [tool_words(s.get("tool") or CLAUDE_DECIDES)], "Add a step",
+                      choices={"tool": [CLAUDE_DECIDES, *TOOLS]})
+    causes = causes_section(plan) if qtype == "driver" else []
     st.subheader("Your own additions")
     st.caption("Your hypotheses and business knowledge, in plain English, one at a time. The agent treats each "
                "one as an instruction and reports on it.")
@@ -1134,10 +1248,10 @@ def stage_plan() -> None:
     def edited_plan() -> AnalysisPlan:
         return AnalysisPlan(
             question=restated.strip(), question_type=qtype, analyst_notes=notes, checks=checks, date_column=date_column,
-            steps=[{"step": r["step"], "tool": "" if r.get("tool") in (None, CLAUDE_DECIDES) else r["tool"]}
-                   for r in records(steps) if r.get("step")],
-            possible_causes=[{"cause": r["cause"], "test": r.get("test") or "Use whatever result shows it."}
-                             for r in records(causes) if r.get("cause")])
+            steps=[{"step": s["step"].strip(), "tool": "" if s.get("tool") in (None, "", CLAUDE_DECIDES) else s["tool"]}
+                   for s in steps],
+            possible_causes=[{k: v for k, v in c.items() if k != "added"} for c in causes],
+            metric=plan.metric, period_a=plan.period_a, period_b=plan.period_b, facts=plan.facts)
 
     clicked = st.button("Approve plan and run the analysis", type="primary")
     try:
@@ -1209,9 +1323,9 @@ def show_kpis(kpis) -> None:
     """The KPI row: each metric in the latest complete month, with the change from the month before."""
     if not kpis:
         return
-    st.caption(f"Key metrics, {kpis[0].period_b} vs {kpis[0].period_a} (computed by code from the semantic layer)")
+    st.caption(f"Key metrics, {format_period(kpis[0].period_b)} vs {format_period(kpis[0].period_a)} (computed by code from the semantic layer)")
     for col, k in zip(st.columns(len(kpis)), kpis):
-        col.metric(k.metric, format_value(k.value_b, k.unit), help=k.description,
+        col.metric(label(k.metric), k.texts[1], help=k.description,
                    delta=None if k.pct_change is None else f"{k.pct_change:+.1f}%")
 
 
@@ -1446,9 +1560,12 @@ def stage_findings() -> None:
                 question_box(n, f)
         if run.result.causes:
             st.subheader("Possible causes that were tested")
-            st.dataframe(pd.DataFrame(cause_rows(run)).rename(columns={
-                "cause": "Possible cause", "verdict": "Verdict", "reason": "Why", "sources": "From tool call"}),
-                hide_index=True, width="stretch")
+            rows = [[r["cause"], r["verdict"], r["explains"], r["reason"], r["sources"]] for r in cause_rows(run)]
+            st.markdown(tables_html([SummaryTable(
+                title="", header=["Possible cause", "Verdict", "Explains", "Why", "From tool call"], rows=rows,
+                numeric=[False, False, True, False, False],
+                note="Explains: how much of the change goes away without it. Causes overlap, so the parts don't add up "
+                     "to 100%." if any(r[2] for r in rows) else "")]), unsafe_allow_html=True)
         general = [i for i in run.provenance if i.finding == 0]   # about the answer or the data notes
         if general:
             st.caption("About the answer and the data notes:")

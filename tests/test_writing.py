@@ -18,6 +18,7 @@ def test_first_person_and_share_of_change_are_caught():
     assert "jargon" in style_problems("Pune took 9.9 pts off.")[0]
     assert "double negative" in style_problems("Revenue fell -6.4% in November.")[0]
     assert style_problems("Of the revenue lost, 95% came from Pune; growth elsewhere made back 38%.") == []
+    assert "plain words" in style_problems("Bed_bath_table fell most, per mix_vs_rate.")[0]
     assert "Filler" in style_problems("It is worth noting that revenue fell.")[0]
     assert style_problems("Status and US revenue grew.") == []
     assert "capitals (MRR)" in style_problems("Mrr fell in November.")[0]     # no false alarms on 'status' or 'US'

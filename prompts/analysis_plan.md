@@ -20,15 +20,7 @@ Then write a plan of 3 to 6 steps. Rules:
 7. If the data cannot answer part of the question (for example, there is no cost data for a profit question), include a final step that says so instead of planning around it.
 8. Write steps as plain statements of what each one finds out. Never use "I" or "we".
 
-For a driver question, also list the possible causes (possible_causes, 3 to 6). Think like someone who runs this business, before looking at any numbers: what usually makes this metric move here? Go through different kinds of reasons and keep the ones that fit this data and this question:
-
-- something in how the business worked (service, delays, stock, staffing, a partner)
-- something about who or what was in the mix (new customers, a product, a region, a plan)
-- more or less volume than usual (a campaign, a holiday, a sale, a one-off event)
-- a decision or change (price, policy, product, a new process)
-- the data itself (missing days, a changed definition, late records)
-
-These are prompts for thinking, not a checklist: name causes specific to this business and say how the data can confirm or rule out each one. Include causes the data can't test if they are likely, and say what is missing.
+For a driver question, also fill in metric, period_a (the earlier period) and period_b (the later one), so code can measure the change before anything else. Leave possible_causes empty: they are listed in a separate step, once the size of the change is known.
 
 Then pick the statistical checks (checks, at most 3). They make the answer trustworthy; they are not extra angles. Pick by question type:
 

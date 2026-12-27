@@ -4,13 +4,13 @@
 
 **Ask a business question about your data. Get an answer an analyst would sign.**
 
-Upload CSVs from any business and ask in plain English ("Why did revenue fall in November?"). Eleven specialised Claude agents read, plan and explain; Python and SQL do every calculation; you approve every step that matters. Out come traced findings, a data quality report, an HTML report, a PowerPoint deck and a dashboard.
+Upload CSVs from any business and ask in plain English ("Why did revenue fall in November?"). Twelve specialised Claude agents read, plan and explain; Python and SQL do every calculation; you approve every step that matters. Out come traced findings, a data quality report, an HTML report, a PowerPoint deck and a dashboard.
 
 ![The report, the deck and the dashboard](docs/screenshots/outputs.png)
 
 **Highlights**
 
-- **Multi-agent, human-led:** 11 Claude agents, a Python orchestrator, 4 checkpoints where you decide.
+- **Multi-agent, human-led:** 12 Claude agents, a Python orchestrator, 4 checkpoints where you decide.
 - **No invented numbers:** code calculates, traces and fills in every figure; a SQL guard checks every query.
 - **Cleaning you control:** Claude recommends a fix per issue with the SQL ready; you choose.
 - **Analyst thinking built in:** where the losses and gains came from, drill-downs, and a statistical lens.
@@ -44,9 +44,9 @@ flowchart LR
 
 Hexagons are human checkpoints: nothing changes the data or reaches a report without your approval.
 
-**A multi-agent workflow with 11 specialised Claude agents**
+**A multi-agent workflow with 12 specialised Claude agents**
 
-- 8 pipeline agents: semantic layer, data quality, cleaning, analysis plan, analytics, charts, report and storyline
+- 9 pipeline agents: semantic layer, data quality, cleaning, analysis plan, possible causes, analytics, charts, report and storyline
 - 3 helpers: one checks a finding you question, one defines metrics from plain English, one answers questions read-only
 
 A plain Python orchestrator runs them in order, passing each agent's checked output to the next. Most agents make one call; the analytics and review agents loop through tools until they can answer.
@@ -105,7 +105,7 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 - **Where the losses and the gains came from.** Every "why did it change" splits fallers and risers (each adding to 100%), with a bridge chart whose "Other" row makes it sum to the total.
 - **Drill-down** into the segment that moved, then break it down again.
 - **Volume vs value, mix vs rate:** "fewer orders" vs "smaller orders"; "the mix shifted" vs "the rate changed".
-- **"Why" questions test possible causes.** Claude lists the causes worth testing for your question and you edit the list. Code then scans every approved group, every metric and every unusual day on its own, so a cause nobody thought of still shows up. Each cause ends as supported, ruled out or can't tell, and what stays unexplained is said openly.
+- **"Why" questions test possible causes.** Claude lists the causes worth testing for your question and you edit the list. Code then scans every approved group, every metric and every unusual day on its own, so a cause nobody thought of still shows up. A cause only counts as supported when code measured that it explains a fair part of the change, and what stays unexplained is said openly.
 - **One date for the whole analysis.** Pick the date your question is about; every tool uses it, even when it sits in another table.
 - **A statistical lens, used with restraint:** significance tests (Welch t-test, proportion and rate tests), outliers (IQR and robust z must agree), expected range, calendar effects, unusual points, Pareto, correlation. Statistics adjust confidence and wording, and only become a finding if they change the answer.
 - **Product analytics:** funnels, retention cohorts, and active users by day, week or month (new vs returning).
@@ -160,12 +160,12 @@ Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.h
 |---|---|
 | `app.py` | The Streamlit app, one screen per stage |
 | `orchestrator.py` | Runs the stages in order and records each checkpoint decision |
-| `agents/`, `prompts/` | The 11 agents, and their instructions as plain Markdown |
+| `agents/`, `prompts/` | The 12 agents, and their instructions as plain Markdown |
 | `core/` | No AI: loading, quality checks, SQL guard, cleaning, statistics, provenance |
 | `tools/` | The 19 analysis tools; each builds its SQL from the semantic layer |
 | `schemas/` | Pydantic models for everything passed between steps |
 | `dashboard/`, `reports/` | Charts, tables, the HTML report, the deck and the dashboard |
-| `data/`, `tests/` | Demo data generators; 277 tests that run with a fake Claude, at no cost |
+| `data/`, `tests/` | Demo data generators; 288 tests that run with a fake Claude, at no cost |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md) |
 
 Every folder has its own short README with a file-by-file guide.

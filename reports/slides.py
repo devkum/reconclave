@@ -54,9 +54,9 @@ from pptx.util import Emu, Inches, Pt
 
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers
-from core.naming import learn, words
+from core.naming import filter_words, learn, words
 from core.writing import short, short_check
-from dashboard.charts import (bar_label, bridge, bridge_range, chart_rows, is_change, is_number, series_name,
+from dashboard.charts import (bar_label, bridge, bridge_range, bridge_texts, chart_rows, is_change, is_number, series_name,
                               small_decimals, unit_for)
 from dashboard.tables import SummaryTable, finding_tables, formatted_rows, humanize
 from schemas.report import ChartSpec, ReportDraft
@@ -455,19 +455,33 @@ def add_bridge(slide, spec, result, unit, left, top, height):
     base_series, visible, labels = plot.series
     fill_colour(base_series.format, None)
     fill_colour(labels.format, None)
+    texts = bridge_texts(bars, unit)
     for i, b in enumerate(bars):
         colour = NAVY if b["kind"] == "total" else ACCENT if b["key"] else SLATE
         point_colour(visible.points[i], colour)
         dl = labels.points[i].data_label
         dl.has_text_frame = True
-        dl.text_frame.text = format_value(b["value"], unit) if b["kind"] == "total" else format_change(b["value"], unit)
+        dl.text_frame.text = texts[i]
         dl.position = XL_LABEL_POSITION.INSIDE_BASE
         label_font(dl, ACCENT_TEXT if b["key"] else TEXT, bold=b["kind"] == "total" or b["key"])
     return chart, bool(zoom)
 
 
 def add_chart(slide, spec: ChartSpec, result, context, left, top, height):
-    """Draw one checked ChartSpec as a native chart. Returns (chart, note) or None for a table spec."""
+    """
+    Draw one checked ChartSpec as a native chart. Returns (chart, note) or None for a table spec. A slide has no
+    chart title, so a chart of part of the data says so in its note.
+    """
+    drawn = draw_chart(slide, spec, result, context, left, top, height)
+    if drawn is None:
+        return None
+    chart, note = drawn
+    part = result.summary.get("filter")
+    return chart, " ".join(x for x in (f"Only part of the data: {filter_words(part)}." if part else "", note) if x)
+
+
+def draw_chart(slide, spec: ChartSpec, result, context, left, top, height):
+    """The chart itself and a note about its axis."""
     if spec.chart_type == "table":
         return None
     unit = unit_for(spec, result, context)
@@ -754,13 +768,13 @@ def summary_slide(deck: Deck, state, title: str, takeaways: list[str], summary: 
         for i, k in enumerate(cards):
             add_text(slide, humanize(k.metric), x + pad, y, w - 2 * pad, Inches(0.28), size=SIZE_LABEL, color=ICE,
                      space_after=0)
-            add_text(slide, format_value(k.value_b, k.unit), x + pad, y + Inches(0.27), w * 0.55, Inches(0.5),
+            add_text(slide, k.texts[1], x + pad, y + Inches(0.27), w * 0.55, Inches(0.5),
                      size=SIZE_KPI, bold=True, color=WHITE, space_after=0, head=True)
             change = "" if k.pct_change is None else format_change(k.pct_change, "percent")
             add_text(slide, change, x + w * 0.5, y + Inches(0.3), w * 0.5 - pad, Inches(0.3), size=SIZE_BODY,
                      bold=True, align=PP_ALIGN.RIGHT, color=ACCENT if change.startswith("-") else WHITE,
                      space_after=0)
-            add_text(slide, f"was {format_value(k.value_a, k.unit)}", x + w * 0.5, y + Inches(0.58),
+            add_text(slide, f"was {k.texts[0]}", x + w * 0.5, y + Inches(0.58),
                      w * 0.5 - pad, Inches(0.25), size=SIZE_LABEL, align=PP_ALIGN.RIGHT, color=ICE, space_after=0)
             if i < len(cards) - 1:
                 rule = flat(slide.shapes.add_connector(1, E(x + pad), E(y + step - Inches(0.12)),

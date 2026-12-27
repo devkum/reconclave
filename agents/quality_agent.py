@@ -9,6 +9,8 @@ Claude also recommends an action per issue (leave, exclude, flag, fill).
 The app pre-selects it at checkpoint 2 with the reason beside it; you decide.
 """
 
+import re
+
 from core.issue_actions import actions_for
 from core.llm import load_prompt
 from schemas.context import DatasetContext
@@ -41,6 +43,15 @@ def issues_as_text(report: DQReport) -> str:
     return "\n".join(lines)
 
 
+GENUINE = re.compile(r"(?<!not )(?<!not be )\b(genuine|genuinely|legitimate|legitimately|real|valid|plausible|true values?)\b", re.I)
+
+
+def cap_changes_a_total(issue, context: DatasetContext) -> bool:
+    """True if a metric sums this column: capping would then lower a real total (Nov revenue 1.01M would read 975K)."""
+    return any(m.table == issue.table and m.additive and re.search(rf"\b{re.escape(issue.column or '')}\b", m.expression, re.I)
+               for m in context.metrics if issue.column)
+
+
 def explain_issues(report: DQReport, context: DatasetContext, llm, logger=None) -> DQReport:
     """Fill in issue.explanation for every issue. Returns the same report, updated."""
     if not report.issues:
@@ -64,6 +75,14 @@ def explain_issues(report: DQReport, context: DatasetContext, llm, logger=None) 
                 issue.recommended_action = item.recommended_action
                 issue.recommended_value = item.fill_value.strip() if item.recommended_action == "fill" else ""
                 issue.recommendation_reason = item.action_reason.strip()
+                # Capping changes values. That is never the suggestion for values Claude itself calls genuine, or
+                # for a column whose total is reported. The reviewer can still choose it.
+                sums = cap_changes_a_total(issue, context)
+                if item.recommended_action == "cap" and (sums or GENUINE.search(f"{item.explanation} {item.action_reason}")):
+                    issue.recommended_action = "leave"
+                    issue.recommendation_reason = (
+                        ("Some of these may be real, and capping them would change the totals" if sums else
+                         "These look like real values") + ". The analysis checks whether a few large ones change the answer.")
     if logger:
         missing = [n for n, i in enumerate(report.issues, start=1) if not i.explanation]
         logger.log("dq_explained", issues=len(report.issues), missing_explanations=missing)

@@ -1,0 +1,241 @@
+"""
+core/causes.py: checks around the list of possible causes. No AI here.
+
+Claude suggests what could be behind a change (agents/cause_agent.py). Code looks after the rest:
+
+  fact_lines()       before the list: how big the change is, whether that is normal, what else moved
+  check_causes()     the list itself: does the data have what each test needs, is it a cause at all,
+                     is it short and in plain words
+  measured_share()   after the analysis: how much of the change does a cause explain, looked up in the
+                     tool results
+  settle_verdicts()  "supported" is only allowed when that share is a fair part of the change
+
+The last one matters most. Something can really have happened and still not be the reason, and a
+sentence that sounds right is not a measurement.
+
+Analogy: a detective may suspect anyone, but the file needs a motive that can be checked, and an
+alibi or a fingerprint before a name goes in the report.
+"""
+
+import re
+
+from core.formatting import even_decimals, format_change, format_period, format_value
+from core.naming import label, words
+from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, PossibleCause
+from schemas.context import DatasetContext
+from tools.base import ToolResult
+
+MAX_CAUSES = 5
+MAX_WORDS = {"cause": 16, "expect": 20, "test": 20}   # the prompt asks for a little less
+FAIR_SHARE_PCT = 25      # a cause that explains less than this is not "supported"
+CLEAR_SHARE_PCT = 50     # a cause that explains more than this can't be waved away
+MANY_FACTS = 8
+CODE_NAME = re.compile(r"\b[A-Za-z]\w*\.[A-Za-z]\w*\b|\b\w*[A-Za-z0-9]_\w+\b")   # orders.city, delivery_result
+
+
+# ---------------------------------------------------------------------------
+# Before the list: the facts
+# ---------------------------------------------------------------------------
+
+def fact_lines(facts: dict, context: DatasetContext) -> list[str]:
+    """What change_facts() measured, as short sentences for Claude and for the reviewer."""
+    unit = lambda name: (context.metric(name).unit or "") if context.metric(name) else ""
+    name = facts["metric"]
+    a, b = format_period(facts["period_a"]), format_period(facts["period_b"])
+    change, usual = facts["pct_change"], facts["usual_move_pct"]
+    values = [facts["value_a"], facts["value_b"]]
+    before, after = even_decimals(values, [format_value(v, unit(name)) for v in values])
+    size = (f"{label(name)} went from {before} in {a} to {after} in {b}"
+            + (f" ({format_change(change, 'percent')})." if change is not None else "."))
+    if change is not None and usual is not None:
+        normal = format_value(usual, "percent")
+        size += (f" That is no more than its usual monthly move ({normal})." if abs(change) <= usual else
+                 f" It usually moves about {normal} from one month to the next.")
+    lines = [size]
+    for d in facts["unusual_days"]:
+        lines.append(f"{format_period(d['day'], 'date')} was unusual: {d['rows']:,} {words(facts['table'])} instead of "
+                     f"about {d['typical']:,.0f} on that weekday.")
+    moved, calm = [], []
+    for m in facts["other_metrics"][:MANY_FACTS]:
+        usual = m["usual_move_pct"]
+        text = f"{words(m['metric'])} {format_change(m['pct_change'], 'percent')}"
+        if usual is not None and abs(m["pct_change"]) <= 1.5 * usual:
+            calm.append(text)
+        else:
+            moved.append(text + (f" (usually about {format_value(usual, 'percent')})" if usual is not None else ""))
+    if moved:
+        lines.append("Also moved: " + ", ".join(moved) + ".")
+    if calm:
+        lines.append("Moved about as usual: " + ", ".join(calm) + ".")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# The list
+# ---------------------------------------------------------------------------
+
+def find_name(name: str, context: DatasetContext) -> str | None:
+    """A metric or column as the semantic layer writes it ('orders.city'), or None if the data doesn't have it."""
+    name = name.strip().strip("`\"").lower()
+    metrics = {m.name.lower(): m.name for m in context.metrics}
+    if name in metrics:
+        return metrics[name]
+    columns = [f"{c.table}.{c.column}" for c in context.columns] + [f"{d.table}.{d.name}" for d in context.derived]
+    return next((c for c in columns if c.lower() == name or c.split(".")[1].lower() == name), None)
+
+
+def only_changes_the_date(names: list[str], plan: AnalysisPlan, context: DatasetContext) -> bool:
+    """
+    True when a test only counts the same number by another date. The plan settles which date counts; what is left
+    is a question about method, not something that happened.
+    """
+    metric = context.metric(plan.metric)
+    columns = [n for n in names if "." in n and n != plan.date_column]
+    if metric is None or not plan.date_column or plan.date_column.split(".")[0] == metric.table or not columns:
+        return False
+    others = [n for n in names if "." not in n and n != plan.metric]
+    return not others and all(c in context.date_columns() and c.split(".")[0] == metric.table for c in columns)
+
+
+def plain(text: str, context: DatasetContext) -> str:
+    """Column and metric names written as words: 'orders.delivery_result' -> 'delivery result'. Other text is left alone."""
+    def swap(match):
+        found = find_name(match.group(0), context)
+        return words(match.group(0).split(".")[-1]) if found or "_" in match.group(0) else match.group(0)
+    return CODE_NAME.sub(swap, text.strip())
+
+
+def check_causes(causes: list[PossibleCause], plan: AnalysisPlan,
+                 context: DatasetContext) -> tuple[list[PossibleCause], list[str], list[str]]:
+    """
+    (the list to show, problems worth sending back to Claude, what code left out and why). A cause whose test needs a
+    column that doesn't exist is kept, but marked as one this data can't test.
+    """
+    kept, problems, dropped, seen = [], [], [], set()
+    for c in causes:
+        c = c.model_copy(update={"cause": plain(c.cause, context), "test": plain(c.test, context),
+                                 "expect": plain(c.expect, context)})
+        if not c.cause or c.cause.lower() in seen:
+            continue
+        seen.add(c.cause.lower())
+        found = {n: find_name(n, context) for n in c.columns}
+        missing = [n for n, real in found.items() if real is None]
+        c.columns = list(dict.fromkeys(real for real in found.values() if real))
+        if only_changes_the_date(c.columns, plan, context):
+            dropped.append(f"{c.cause} (it only changes the date, which the plan already sets)")
+            problems.append(f"'{c.cause}' only changes the date the rows are counted by. That is settled, and not a cause.")
+            continue
+        if c.testable and missing:
+            c.testable, c.test = False, "This data has no " + " or ".join(words(n.split(".")[-1]) for n in missing) + "."
+        elif c.testable and not c.columns:
+            problems.append(f"'{c.cause}' names no column. Name what the test needs, or set testable to false.")
+        elif c.testable and not c.expect:
+            problems.append(f"'{c.cause}' doesn't say what the data would show if it were true.")
+        for part, limit in MAX_WORDS.items():
+            count = len(getattr(c, part).split())
+            if count > limit:
+                problems.append(f"'{c.cause}': {part} is {count} words long. Keep it under {limit}.")
+        kept.append(c)
+    kept.sort(key=lambda c: not c.testable)   # stable: the most likely stays first
+    for c in kept[MAX_CAUSES:]:
+        dropped.append(f"{c.cause} (more than {MAX_CAUSES} causes)")
+    return kept[:MAX_CAUSES], problems, dropped
+
+
+# ---------------------------------------------------------------------------
+# The verdicts
+# ---------------------------------------------------------------------------
+
+def same(a, b) -> bool:
+    return str(a).strip().lower() == str(b).strip().lower()
+
+
+def whole_change(results: dict[str, ToolResult], plan: AnalysisPlan) -> list[ToolResult]:
+    """The results that split the whole change the question is about: same metric and periods, and no filter."""
+    scan = next((r for r in results.values() if r.tool == "find_causes" and not r.error and not r.args.get("filters")), None)
+    target = (tuple(scan.args.get(k) for k in ("metric", "period_a", "period_b")) if scan else
+              (plan.metric, plan.period_a, plan.period_b) if plan.metric else None)
+    return [r for r in results.values() if target and not r.error and not r.args.get("filters")
+            and (r.args.get("metric") or r.args.get("total_metric"), r.args.get("period_a"), r.args.get("period_b")) == target]
+
+
+def share_in(r: ToolResult, column: str, value: str | None, about: set[str]) -> float | None:
+    """How much of the change one result gives to a group, in % of the change. None if the group isn't in it."""
+    part = lambda effect, total: 100 * effect / total if effect is not None and total else None
+    if r.tool == "find_causes":
+        if value is None and same(column, "unusual_days"):
+            rows = [x for x in r.rows if x["factor"] == "unusual_days"]
+        elif value is not None:
+            rows = [x for x in r.rows if same(x["factor"], column) and same(x["group"], value)]
+        else:   # only the group's name: fine as long as one column has it, or the cause says which column
+            rows = [x for x in r.rows if same(x["group"], column)]
+            rows = [x for x in rows if x["factor"].lower() in about] or rows
+        return rows[0]["explained_pct"] if len(rows) == 1 else None
+    dimension = str(r.args.get("dimension") or "").split(".")[-1]
+    if r.tool in ("mix_vs_rate", "breakdown_by") and value is not None and same(dimension, column):
+        row = next((x for x in r.rows if same(x["segment"], value)), None)
+        key, total = ("total_effect", "change") if r.tool == "mix_vs_rate" else (
+            "effect_on_total" if "effect_on_total" in r.columns else "change", "total_change")
+        if r.tool == "breakdown_by" and key == "change" and "contribution_pts" not in r.columns:
+            return None   # an average: a segment's own change says nothing about the total
+        return part(row.get(key), r.summary.get(total)) if row else None
+    if r.tool == "mix_vs_rate" and value is None and same(dimension, column):
+        return part(r.summary.get("mix_effect"), r.summary.get("change"))
+    if r.tool == "decompose_metric" and value is None:
+        row = next((x for x in r.rows if same(x["component"], column)), None)
+        return part(row["effect_on_total"], r.summary.get("total_change")) if row else None
+    return None
+
+
+def measured_share(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult]) -> float | None:
+    """How much of the change this cause explains according to the tool results, 0 to 100, or None if nothing measured it."""
+    if not verdict.group.strip():
+        return None
+    column, _, value = (x.strip().strip("'\"") for x in verdict.group.partition("="))
+    column = column.split(".")[-1]
+    planned = plan.possible_causes[verdict.number - 1].columns if 0 < verdict.number <= len(plan.possible_causes) else []
+    about = {c.split(".")[-1].lower() for c in planned}
+    order = ("find_causes", "mix_vs_rate", "breakdown_by", "decompose_metric")
+    for r in sorted((r for r in whole_change(results, plan) if r.tool in order), key=lambda r: order.index(r.tool)):
+        share = share_in(r, column, value or None, about)
+        if share is not None:
+            return round(max(0.0, min(100.0, share)), 1)
+    return None
+
+
+def verdict_problem(v: CauseVerdict, share: float | None) -> str:
+    """Why this verdict can't stand, or ''."""
+    if v.verdict == "supported" and share is None:
+        return ("is 'supported', but no result measures how much of the change it explains. Name its group in `group`, get it "
+                "from find_causes, mix_vs_rate, breakdown_by or decompose_metric without filters, or use 'not_measured'.")
+    if v.verdict == "supported" and share < FAIR_SHARE_PCT:
+        return f"is 'supported', but {v.group} explains only {share:g}% of the change. Use 'minor'."
+    if v.verdict in ("minor", "ruled_out") and share is not None and share >= CLEAR_SHARE_PCT:
+        return f"is '{v.verdict}', but leaving out {v.group} takes away {share:g}% of the change. Look again."
+    return ""
+
+
+def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
+    """
+    Look up what each cause explains, and correct verdicts the results don't allow. Causes this data can't test get
+    their verdict from code. Returns what was changed, for the log.
+    """
+    changed = []
+    for v in result.causes:
+        v.explains_pct = share = measured_share(v, plan, results)
+        if not verdict_problem(v, share):
+            continue
+        new = ("not_measured" if share is None else "minor") if v.verdict == "supported" else (
+            "supported" if v.verdict == "minor" else v.verdict)
+        if new != v.verdict:
+            changed.append(f"{v.cause}: {v.verdict} -> {new}")
+            v.verdict = new
+    return changed
+
+
+def add_untestable(result: AnalysisResult, plan: AnalysisPlan) -> None:
+    """A verdict for the causes that were marked as impossible to test with this data."""
+    given = {v.number for v in result.causes}
+    for n, c in enumerate(plan.possible_causes, start=1):
+        if not c.testable and n not in given:
+            result.causes.append(CauseVerdict(number=n, cause=c.cause, verdict="cant_tell", reason=c.test or "The data has nothing on it."))

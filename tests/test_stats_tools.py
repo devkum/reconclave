@@ -131,8 +131,8 @@ def test_stats_results_get_readable_tables(shop):
     from dashboard.stats_tables import stats_table
     r = tool(shop, "check_change", metric="revenue", filters={"city": "Pune"}, **OCT_NOV)
     t = stats_table("t9", r, shop.context)
-    assert t.title.startswith("Is the change real? Revenue (city = Pune)")
+    assert t.title.startswith("Is the change real? Revenue (city Pune)")
     assert [row[0] for row in t.rows][:3] == ["Change", "Likely range of the true difference, per day (95%)", "Verdict"]
     assert "p_value" not in str(t.rows) and t.sources == ["t9"]
     mix = stats_table("t3", tool(shop, "mix_vs_rate", metric="avg_order_value", dimension="city", **OCT_NOV), shop.context)
-    assert mix.header[-2:] == ["Mix effect", "Rate effect"] and mix.rows[-1][0] == "Total"
+    assert mix.header[-2:] == ["From its share", "From its own value"] and mix.rows[-1][0] == "Total"

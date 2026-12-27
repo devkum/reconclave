@@ -100,6 +100,7 @@ def state(tmp_path_factory):
         {"items": [{"issue_number": n, "explanation": "Explained."} for n in range(1, 40)]},
         CLEANING,
         PLAN,
+        {"causes": []},
         {"charts": [{"finding": 2, "chart_type": "bar", "source": "t2", "x": "segment", "y": ["change"],
                      "title": "Pune lost the most"}]},
         # first report draft types a digit -> code sends it back once; the second draft is clean

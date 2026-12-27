@@ -10,6 +10,6 @@ Then recommend one action per issue. The reviewer decides; your recommendation i
 - exclude: the rows are wrong and would distort totals, such as exact duplicates or impossible placeholder values. For duplicates this keeps one copy.
 - flag: the rows may be wrong but removing them is a judgement call; keep them and add a true/false column so analysis can include or exclude them.
 - fill: only for empty values in a dimension, where a label such as "Unknown" keeps the rows in totals. Give the fill_value.
-- cap: only for unusual values or outliers in a number column that look genuine but extreme (one very large order). Capping at the 1st and 99th percentile keeps every row but stops a few values from dragging averages. Prefer exclude for impossible placeholder values such as 999999, and leave when the extremes are the point (big customers are real revenue).
+- cap: rarely. Capping replaces extreme values with the 99th percentile, so it changes real totals. Recommend it only for a number column where the extremes are probably recording errors but the rows are worth keeping, and no metric adds the column up. When the extremes may be genuine (a very large order, a big customer), recommend leave: the analysis checks separately whether a few large values change the answer. Never say that values may be genuine and recommend capping them. Prefer exclude for impossible placeholder values such as 999999.
 
 Give a one-sentence reason with the trade-off ("Drops 0.4% of orders; they are exact copies, so no revenue is lost").

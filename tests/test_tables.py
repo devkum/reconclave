@@ -67,7 +67,7 @@ def test_losses_table_adds_an_other_row():
                    summary={"total_a": 900.0, "total_b": 855.0, "total_change": -45.0, "total_pct_change": -5.0,
                             "gross_loss": 45.0, "gross_gain": 0.0, "falling_segments": 9, "growing_segments": 0,
                             "top_segment": "C0", "top_contribution_pts": -1.0, "others_contribution_pts": -4.0},
-                   rows=rows, row_count=9)
+                   rows=rows, row_count=9, columns=list(rows[0]))
     t = split_table("t1", r, None, "losses")
     assert t.rows[-2][0] == "Other (4 cities)" and t.rows[-1] == ["Total", "-45", "100%"]
     b = breakdown_table("t1", r, None)

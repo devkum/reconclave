@@ -65,9 +65,19 @@ class PlanStep(BaseModel):
 
 
 class PossibleCause(BaseModel):
-    cause: str = Field(description="One possible reason for the change, in one short sentence a manager understands.")
-    test: str = Field(description=(
-        "How this data can confirm it or rule it out, in one short sentence. If the data can't, say what is missing."))
+    cause: str = Field(description=(
+        "What happened in the business and how it moves this number, at most 12 words, in plain words. Why, not where."))
+    expect: str = Field(default="", description=(
+        "What the data shows if this is true, at most 15 words: the group that changed and its effect on the number."))
+    test: str = Field(default="", description=(
+        "How to check it, at most 15 words, in plain words. If the data can't, what is missing."))
+    columns: list[str] = Field(default_factory=list, description=(
+        "The metrics and table.column names the test needs, exactly as in the business context."))
+    testable: bool = Field(default=True, description="False only when this data has no column that could test it.")
+
+
+class PossibleCauses(BaseModel):
+    causes: list[PossibleCause] = Field(description="The causes worth testing, most likely first. At most five.")
 
 
 class AnalysisPlan(BaseModel):
@@ -80,8 +90,11 @@ class AnalysisPlan(BaseModel):
         "purchase date', 'orders placed in', 'shipped in') or when the metric's own date would measure something else "
         "than the question asks. Must be a timestamp column in the business context. Empty: each table's own date."))
     possible_causes: list[PossibleCause] = Field(default_factory=list, description=(
-        "Only for driver questions: 3 to 6 different causes that could be behind this change in this business, most "
-        "likely first, including ones you expect to rule out. Each one gets a verdict in the findings."))
+        "Leave this empty: it is filled in a separate step."))
+    metric: str = Field(default="", description="Only for driver questions: the metric that changed, by its name in the metric list.")
+    period_a: str = Field(default="", description="Only for driver questions: the earlier period, 'YYYY-MM' or 'YYYY-MM-DD..YYYY-MM-DD'.")
+    period_b: str = Field(default="", description="Only for driver questions: the later period, written the same way.")
+    facts: list[str] = Field(default_factory=list, description="Leave this empty: code fills it in.")
     steps: list[PlanStep] = Field(description="3 to 6 steps in the order you will take them.")
     checks: list[Check] = Field(default_factory=list, description=(
         "The statistical checks this question needs, at most 3, chosen by question type (see the instructions). "
@@ -146,15 +159,25 @@ class Finding(BaseModel):
         " team whether DP03 changed its service in late October'. Empty if established."))
 
 
+CauseResult = Literal["supported", "minor", "not_measured", "ruled_out", "cant_tell"]
+
+
 class CauseVerdict(BaseModel):
     """What became of one possible cause."""
 
     number: int = Field(description="Its number in the plan's list of possible causes; 0 for one found along the way.")
     cause: str = Field(description="The cause in a few words.")
-    verdict: Literal["supported", "ruled_out", "cant_tell"] = Field(description=(
-        "supported: the results point to it. ruled_out: the results speak against it. cant_tell: this data can't show it."))
+    verdict: CauseResult = Field(description=(
+        "supported: it happened AND a result shows it explains a fair part of the change. minor: it happened but explains "
+        "little of the change. not_measured: it happened, but no result says how much it explains. ruled_out: it did not "
+        "happen, or the number moved the same without it. cant_tell: this data can't show it."))
+    group: str = Field(default="", description=(
+        "What stands for this cause in the results, so code can look up how much it explains. A group as 'column = value' "
+        "('delivery_result = Late'), 'unusual_days' for the days find_causes returned, a dimension's name for a shift in "
+        "mix measured by mix_vs_rate, or a component of decompose_metric. Empty if nothing stands for it."))
     reason: str = Field(description="Why, in one short sentence of at most 20 words, without numbers.")
     evidence: list[str] = Field(default_factory=list, description="The ids of the tool results that show it, e.g. ['t3'].")
+    explains_pct: float | None = Field(default=None, description="Leave this empty: code looks it up.")
 
 
 class AnalysisResult(BaseModel):

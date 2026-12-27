@@ -35,9 +35,9 @@ from tools.base import (
     ToolError, ToolResult, get_dimension, get_metric, metric_base_sql, parse_filters, parse_period, pct_change,
     dated_source, period_filter, q, resolve_table, run_query, table_date, time_column,
 )
-from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, find_count_metric, turning_points
+from tools.generic import (AVG_OF, BLANK, NO_DATA, _metric_value, _segments, _with_filters, find_count_metric,
+                           mix_and_rate, turning_points)
 
-AVG_OF = re.compile(r"^\s*AVG\s*\((.+)\)\s*$", re.I | re.S)
 SUM_OR_AVG_OF_COLUMN = re.compile(r"^\s*(SUM|AVG)\s*\(\s*\"?([A-Za-z_][\w]*)\"?\s*\)\s*$", re.I)
 
 
@@ -276,23 +276,21 @@ def mix_vs_rate(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
     vb, _, _, _, s4 = _metric_value(con, context, m, period_b, fs)
     sql += [s3, s4]
     mix = rate = 0.0
-    middle = sum((r["weight_a"] or 0) / wa * (r["value_a"] or 0) for r in rows)   # the overall rate in A
+    effects = mix_and_rate(rows)
+    change = (vb or 0) - (va or 0)
     out = []
-    for r in rows:
+    for r, (m_eff, r_eff) in zip(rows, effects):
         sa, sb = (r["weight_a"] or 0) / wa, (r["weight_b"] or 0) / wb
-        ra = r["value_a"] if r["value_a"] is not None else r["value_b"]
-        rb = r["value_b"] if r["value_b"] is not None else ra
-        m_eff, r_eff = (sb - sa) * ((ra or 0) - middle), sb * ((rb or 0) - (ra or 0))
         mix, rate = mix + m_eff, rate + r_eff
         out.append({"segment": r["segment"] if r["segment"] is not None else BLANK,
                     "share_a_pct": round(100 * sa, 2), "share_b_pct": round(100 * sb, 2),
                     "rate_a": r["value_a"], "rate_b": r["value_b"],
                     "mix_effect": round(m_eff, 4), "rate_effect": round(r_eff, 4),
-                    "total_effect": round(m_eff + r_eff, 4)})
+                    "total_effect": round(m_eff + r_eff, 4),
+                    "explained_pct": round(100 * (m_eff + r_eff) / change, 1) if change else None})
     out.sort(key=lambda r: abs(r["total_effect"]), reverse=True)
     rebuilt_a = sum(o["share_a_pct"] / 100 * (o["rate_a"] or 0) for o in out)
     exact = va is not None and abs(rebuilt_a - va) <= 0.01 * max(abs(va), 1e-9)
-    change = (vb or 0) - (va or 0)
     summary = _round({"metric": metric, "dimension": dimension, "period_a": label_a, "period_b": label_b,
                       "value_a": va, "value_b": vb, "change": change, "pct_change": pct_change(va, vb),
                       "mix_effect": mix, "rate_effect": rate, "weight": weight_name or "rows",
@@ -300,13 +298,31 @@ def mix_vs_rate(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
                       "verdict": ("mostly a mix shift: the groups' own rates changed less than their weights"
                                   if abs(mix) > abs(rate) else
                                   "mostly a rate change: the groups' own rates moved, not just the mix")})
+    moved = own_moves(out)
+    if moved:
+        summary["groups_whose_own_rate_moved"] = moved
     _with_filters({}, summary, fs)
     return ToolResult(tool="mix_vs_rate", args={"metric": metric, "dimension": dimension, "period_a": period_a,
                                                 "period_b": period_b, "weight_metric": weight_metric, "filters": filters},
                       summary=summary, columns=list(out[0]) if out else [], rows=out[: config.TOOL_MAX_ROWS],
                       row_count=len(out), sql=sql, tables_used=tables,
-                      note="" if exact else ("The groups' weighted rates don't rebuild the overall value exactly, "
-                                             "so read the split as approximate."))
+                      note=("The mix effect is about all the groups together. How much one group explains is its own "
+                            "explained_pct (mix and rate together)."
+                            + ("" if exact else " The groups' weighted rates don't rebuild the overall value exactly, "
+                                                "so read the split as approximate.")))
+
+
+def own_moves(rows: list[dict]) -> list[str]:
+    """
+    Groups big enough to matter whose own value clearly moved ("Late: 2.52 to 2.18"), so "mostly a mix shift" is
+    never read as "nothing changed inside the groups".
+    """
+    out = []
+    for r in rows:
+        a, b = r["rate_a"], r["rate_b"]
+        if a and b is not None and r["share_b_pct"] >= 1 and abs(b - a) / abs(a) >= 0.05:
+            out.append(f"{r['segment']}: {a:.4g} to {b:.4g}")
+    return out[:5]
 
 
 # ---------------------------------------------------------------------------

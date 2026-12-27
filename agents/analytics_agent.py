@@ -3,8 +3,9 @@ agents/analytics_agent.py: the analytics agent.
 
 Two parts:
 
-  propose_plan()  one call: Claude reads your question and the semantic layer
-                  and proposes 3-6 steps. You review and edit them at
+  propose_plan()  Claude reads your question and the semantic layer and
+                  proposes 3-6 steps. A "why" question also gets a list of
+                  possible causes to test (agents/cause_agent.py). You review and edit them at
                   checkpoint 3 before any tool runs.
 
   run_analysis()  the agent LOOP. Unlike the other agents (one call each), here
@@ -45,8 +46,10 @@ from typing import Callable
 from pydantic import ValidationError
 
 import config
+from agents.cause_agent import propose_causes
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
+from core.causes import add_untestable, settle_verdicts
 from core.consistency import cause_problems, fit_issues, unexplained_note
 from core.provenance import check_findings
 from core.unique_counts import CAPPED, KINDS, limit_confidence, unique_count_issues
@@ -150,9 +153,7 @@ def complete_plan(plan: AnalysisPlan, context: DatasetContext) -> None:
     """
     if plan.date_column and plan.date_column not in context.date_columns():
         plan.date_column = ""
-    if plan.question_type != "driver":
-        plan.possible_causes = []
-    elif not any(s.tool == "find_causes" for s in plan.steps):
+    if plan.question_type == "driver" and not any(s.tool == "find_causes" for s in plan.steps):
         first = next((n for n, s in enumerate(plan.steps, start=1) if s.tool == "compare_periods"), 0)
         plan.steps.insert(first, PlanStep(tool="find_causes", step=(
             "Search every group, unusual day and other metric for what could be behind the change, and measure how much "
@@ -161,17 +162,20 @@ def complete_plan(plan: AnalysisPlan, context: DatasetContext) -> None:
 
 def propose_plan(question: str, context: DatasetContext, llm, model: str, db_path: Path | None = None,
                  feedback: str = "", logger=None) -> AnalysisPlan:
-    """One call: Claude turns your question into 3-6 steps for you to review."""
+    """Claude turns your question into 3-6 steps for you to review, and for a "why" question lists causes to test."""
+    business = context_as_text(context, data_coverage(context, db_path))
     prompt = (
-        f"Question: {question}\n\n## Business context\n{context_as_text(context, data_coverage(context, db_path))}"
+        f"Question: {question}\n\n## Business context\n{business}"
         f"\n\n## Tools\n{tools_as_text()}"
     )
     if feedback:
         prompt += f"\n\nThe reviewer gave this feedback on an earlier plan. Follow it:\n{feedback}"
     plan = llm.ask(stage="analysis_plan", system=load_prompt("analysis_plan"), prompt=prompt,
                    output_schema=AnalysisPlan, model=model)
-    plan.analyst_notes = ""  # that box is yours, not Claude's
+    plan.analyst_notes, plan.possible_causes, plan.facts = "", [], []   # your box, and two that are filled in below
     complete_plan(plan, context)
+    if plan.question_type == "driver":
+        propose_causes(plan, context, business, llm, model, db_path, feedback, logger)
     if logger:
         logger.log("plan_proposed", question=question, plan=plan.model_dump())
     return plan
@@ -266,10 +270,12 @@ def plan_as_text(plan: AnalysisPlan) -> str:
     if plan.checks:   # The statistical lens, chosen at the plan step and approved by the reviewer
         text += "\n\nStatistical checks to run (on the main change and the main driver only):\n" + "\n".join(
             f"- {c}: {CHECKS[c]}" for c in plan.checks)
-    if plan.possible_causes:
-        text += ("\n\nPossible causes to test. Give each one a verdict in `causes` (supported, ruled_out or cant_tell), with "
-                 "the results that show it:\n" + "\n".join(
-                     f"{n}. {c.cause} Test: {c.test}" for n, c in enumerate(plan.possible_causes, start=1)))
+    to_test = [(n, c) for n, c in enumerate(plan.possible_causes, start=1) if c.testable]
+    if to_test:
+        text += ("\n\nPossible causes to test. Give each one a verdict in `causes`, by its number, with the results that "
+                 "show it:\n" + "\n".join(
+                     f"{n}. {c.cause}" + (f" If true: {c.expect}" if c.expect else "") + (f" Test: {c.test}" if c.test else "")
+                     + (f" Data: {', '.join(c.columns)}." if c.columns else "") for n, c in to_test))
     if plan.analyst_notes.strip():
         text += (
             "\n\nThe analyst added these instructions from their knowledge of the business. They take priority "
@@ -564,6 +570,7 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     issues = number_issues(result, run.results_by_id, context, db_path)
     writing = writing_issues(result)
     too_long = length_issues(result)
+    add_untestable(result, run.plan)
     causes = cause_problems(result, run.plan, run.results_by_id)
     if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0) or (
             causes and fixes_left["causes"] > 0):
@@ -587,6 +594,10 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     lowered = limit_confidence(result, issues)
     if lowered:
         log("confidence_lowered", findings=lowered, reason="a total was not confirmed, or the pieces don't fit together")
+    corrected = settle_verdicts(result, run.plan, run.results_by_id)   # what a cause explains is looked up, not claimed
+    if corrected:
+        log("cause_verdicts_corrected", changed=corrected)
+        causes = cause_problems(result, run.plan, run.results_by_id)
     result.unanswered += [c for c in causes if c not in result.unanswered]   # so Continue can finish them
     note = unexplained_note(run.results_by_id) if run.plan.question_type == "driver" else ""
     if note and note not in result.caveats:

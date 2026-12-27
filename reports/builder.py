@@ -55,14 +55,17 @@ def chart_html(spec: ChartSpec, results: dict, context, first: bool) -> str:
     return f"<div style='max-width:{width}px'>{html}</div>" if width else html
 
 
-CAUSE_WORDS = {"supported": "Supported", "ruled_out": "Ruled out", "cant_tell": "Can't tell from this data"}
+CAUSE_WORDS = {"supported": "Supported", "minor": "Happened, but explains little", "not_measured": "Happened, effect not measured",
+               "ruled_out": "Ruled out", "cant_tell": "Can't be tested with this data"}
 
 
 def cause_rows(run) -> list[dict]:
     """The possible causes and what became of each, supported ones first."""
     order = list(CAUSE_WORDS)
-    return [{"cause": c.cause, "verdict": CAUSE_WORDS[c.verdict], "reason": c.reason, "sources": ", ".join(c.evidence)}
-            for c in sorted(run.result.causes, key=lambda c: order.index(c.verdict))]
+    return [{"cause": c.cause, "verdict": CAUSE_WORDS[c.verdict],
+             "explains": format_value(c.explains_pct, "share") if c.explains_pct is not None else "",
+             "reason": c.reason, "sources": ", ".join(c.evidence)}
+            for c in sorted(run.result.causes, key=lambda c: (order.index(c.verdict), -(c.explains_pct or 0)))]
 
 
 def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: list[int],
@@ -113,7 +116,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
         recommendations=[fill(r, numbers) for r in draft.recommendations],
         question=run.question, run_id=state.run_id, model=run.model, approved_by=approved_by,
         generated=datetime.now().strftime("%d %b %Y, %H:%M"),
-        kpis=[{"metric": humanize(k.metric), "value": format_value(k.value_b, k.unit), "previous": format_value(k.value_a, k.unit),
+        kpis=[{"metric": humanize(k.metric), "value": k.texts[1], "previous": k.texts[0],
                "change": None if k.pct_change is None else format_change(k.pct_change, "percent"),
                "down": (k.pct_change or 0) < 0, "period_a": format_period(k.period_a),
                "period_b": format_period(k.period_b)}
