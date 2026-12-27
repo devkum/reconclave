@@ -496,10 +496,11 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Limit:** it can only find causes that are in the data, and leaving a group out shows a link, not proof.
   Black Friday is Claude's knowledge; the data only shows an unusual day.
 
-### D56. The cleaning page shows decisions, not a list of issues
-- **Chose:** issues with a suggested change come first, each with its name, the reason and the action. Issues to
-  leave alone are folded into one group, and the full table is one click away. Steps name the issues they fix.
-- **Considered:** the full table on top, with steps referring to "Issue 9".
+### D56. The cleaning page: an overview first, details on demand
+- **Chose:** a table of every issue on top, with what Claude suggests and the issues that need a decision first.
+  Below it, two folded groups: issues that need a decision, and issues to leave alone. Each issue has its name, the
+  reason and your action. Steps name the issues they fix.
+- **Considered:** every decision open on the page; steps referring to "Issue 9".
 - **Why:** nobody remembers an issue by its number, and 19 of 23 issues in a real run needed no decision.
 
 
