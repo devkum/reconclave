@@ -162,14 +162,14 @@ def linked(context: DatasetContext, start: str, end: str) -> bool:
 def lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str, list[str]]:
     """
     SQL for one row per key of the path's first table, with the wanted column from its last table, as
-    (join_key, value), and the tables it reads. ANY_VALUE keeps one row per key even if a key repeats.
+    (join_key, value), and the tables it reads. MIN keeps one row per key even if a key repeats, and always the same value.
     """
     _, table, key = path[0]
     source = resolve_table(con, table)
     if len(path) == 1:
-        return f"SELECT {q(key)} AS join_key, ANY_VALUE({q(column)}) AS value FROM {source} GROUP BY {q(key)}", [source]
+        return f"SELECT {q(key)} AS join_key, MIN({q(column)}) AS value FROM {source} GROUP BY {q(key)}", [source]
     inner, tables = lookup_sql(con, path[1:], column)
-    return (f"SELECT t.{q(key)} AS join_key, ANY_VALUE(n.value) AS value FROM {source} AS t "
+    return (f"SELECT t.{q(key)} AS join_key, MIN(n.value) AS value FROM {source} AS t "
             f"LEFT JOIN ({inner}) AS n ON t.{q(path[1][0])} = n.join_key GROUP BY t.{q(key)}"), [source, *tables]
 
 

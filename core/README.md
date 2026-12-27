@@ -10,6 +10,7 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | `dq_checks.py` | The fixed data quality checks and the quality score |
 | `issue_actions.py` | Your action per quality issue (exclude, flag, fill, cap, your own SQL) as checked SQL |
 | `cleaning.py` | Checks, applies and reverts cleaning steps; raw tables never change |
+| `ties.py` | Makes "keep one row per id" pick the same row every time when two rows tie |
 | `export_clean.py` | The clean data download: CSVs plus a cleaning log |
 | `semantic_checks.py` | Checks Claude's semantic layer against the data, incl. join match rates |
 | `sql_guard.py` | Checks every SQL query before it runs |

@@ -526,6 +526,13 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Considered:** every decision open on the page; steps referring to "Issue 9".
 - **Why:** nobody remembers an issue by its number, and 19 of 23 issues in a real run needed no decision.
 
+### D60. The same data gives the same numbers
+- **Chose:** when a cleaning step keeps one row per id, code adds the other columns to the end of its sort
+  (core/ties.py), in the SQL the reviewer sees. Lookups through a repeated key also take a fixed value.
+- **Why:** Olist has repeated review ids with the same timestamp. The database kept either one, so two runs gave
+  78.1% and 78.4% for the same question.
+- **Limit:** which of the tied rows is right is unknown. The rule only makes the choice repeatable.
+
 
 ## Cost controls
 
