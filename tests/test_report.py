@@ -10,7 +10,7 @@ import pytest
 
 import config
 import orchestrator
-from agents.report_agent import ReportNumber, check_draft, check_text, fill, number_catalogue
+from agents.report_agent import ReportNumber, check_draft, check_text, draft_report, fill, number_catalogue
 from dashboard.charts import default_spec
 from data.generate_ecommerce import generate
 from schemas.analysis import AnalysisResult, ProvenanceIssue
@@ -33,6 +33,20 @@ def test_fill_and_check():
     draft = ReportDraft(title="Revenue fell", executive_summary="By {n2}.", recommendations=["Fix 3 cities."])
     assert check_draft(draft, NUMBERS) == ["Recommendation 1: '3' was typed as digits instead of a placeholder, "
                                            "so it isn't traced to a result."]
+
+
+def test_a_long_summary_is_sent_back_then_cut_at_a_sentence():
+    result = AnalysisResult.model_validate({"answer": "a", "caveats": [], "not_established": [], "next_questions": [],
+                                            "findings": []})
+    wordy = {"title": "Revenue fell", "recommendations": ["Ask why."], "executive_summary":
+             "Revenue fell by {n1}, but why is not known. " + "It also fell in many other places " * 6 + "too."}
+    llm = FakeLLM([wordy, wordy])
+    draft, problems = draft_report("Why?", result, [], NUMBERS, llm)
+    assert llm.stages == ["report", "report"] and problems == []
+    assert draft.executive_summary == "Revenue fell by {n1}, but why is not known."
+    # With feedback the length may be what you asked for: it is kept, and you see the count.
+    draft, problems = draft_report("Why?", result, [], NUMBERS, FakeLLM([wordy, wordy]), feedback="Say more.")
+    assert draft.executive_summary == wordy["executive_summary"] and "the limit is 45" in problems[0]
 
 
 def test_catalogue_leaves_out_untraced_numbers_and_dropped_findings():

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from core.formatting import format_value, unit_from_label
 from core.llm import load_prompt
 from core.provenance import text_numbers
-from core.writing import style_problems
+from core.writing import LIMITS, short, style_problems, too_long
 from dashboard.kpis import KPI
 from schemas.analysis import AnalysisResult, ProvenanceIssue
 from schemas.report import ReportDraft
@@ -100,11 +100,18 @@ def check_text(text: str, numbers: list[ReportNumber]) -> list[str]:
 
 
 def check_draft(draft: ReportDraft, numbers: list[ReportNumber]) -> list[str]:
-    """Every problem in a draft, labelled with where it is."""
-    parts = [("Title", draft.title), ("Executive summary", draft.executive_summary)]
-    parts += [(f"Takeaway {i}", t) for i, t in enumerate(draft.key_takeaways, start=1)]
-    parts += [(f"Recommendation {i}", r) for i, r in enumerate(draft.recommendations, start=1)]
-    return [f"{where}: {p}" for where, text in parts for p in check_text(text, numbers)]
+    """Every problem in a draft (numbers, style, length), labelled with where it is."""
+    parts = [("Title", draft.title, "title"), ("Executive summary", draft.executive_summary, "summary")]
+    parts += [(f"Takeaway {i}", t, "takeaway") for i, t in enumerate(draft.key_takeaways, start=1)]
+    parts += [(f"Recommendation {i}", r, "recommendation") for i, r in enumerate(draft.recommendations, start=1)]
+    return [f"{where}: {p}" for where, text, part in parts for p in check_text(text, numbers) + too_long(text, part)]
+
+
+def shorten_draft(draft: ReportDraft) -> ReportDraft:
+    """The safety net for length: a summary still over its limit keeps its first whole sentences."""
+    if not too_long(draft.executive_summary, "summary"):
+        return draft
+    return draft.model_copy(update={"executive_summary": short(draft.executive_summary, max_words=LIMITS["summary"])})
 
 
 def findings_as_text(result: AnalysisResult, keep: list[int]) -> str:
@@ -136,6 +143,8 @@ def draft_report(question: str, result: AnalysisResult, keep: list[int], numbers
         retry = (prompt + "\n\n---\nCode checked your previous draft and found these problems:\n"
                  + "\n".join(f"- {p}" for p in problems) + "\nWrite the draft again without them.")
         draft = llm.ask(stage="report", system=load_prompt("report"), prompt=retry, output_schema=ReportDraft)
+        if not feedback:   # with feedback the length may be what the reviewer asked for
+            draft = shorten_draft(draft)
         problems = check_draft(draft, numbers)
     if logger:
         logger.log("report_drafted", draft=draft.model_dump(), problems=problems)

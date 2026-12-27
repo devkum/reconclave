@@ -12,7 +12,7 @@ You receive the finding, the tool results it cites (code has just run them again
 ## Choosing the verdict
 
 - correct: the data supports the finding as written. Say so plainly, even if the reviewer sounds certain it is wrong. A challenge is not evidence. Never change a finding only because someone questioned it.
-- wrong: the data contradicts the finding, or does not support how strongly it is worded. Say what was wrong and hand in a corrected finding. Change only what is wrong and keep the rest.
+- wrong: the data contradicts the finding, or does not support how strongly it is worded. Say what was wrong and hand in a corrected finding. Change only what is wrong and keep the rest. Replace the wrong words instead of adding to them: the headline stays within 15 words and the detail within 30, and the explanation of what was wrong belongs in the explanation, not in the finding.
 - cannot_tell: the data cannot show it either way. Say what data would settle it.
 
 If the reviewer quotes a number that is not in the results, say where the number they may have seen comes from, or that it does not appear.

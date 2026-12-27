@@ -437,6 +437,16 @@ navy, one orange highlight, Space Grotesk headings and Inter text. The fonts are
 report and dashboard share one palette (dashboard/charts.py). Bar charts keep their bar-count width
 as a maximum, so they shrink to fit a narrower card instead of spilling out of it.
 
+### D50. Word limits that code enforces
+- **Chose:** every part of a report has a word limit in one list (`LIMITS` in core/writing.py): headline 20,
+  "What it means" 40, "In brief" 45 and so on. The prompts ask for less, code counts, and anything over goes
+  back to Claude once, corrections from "Question this" included. If a text is still too long, the report and
+  the deck keep its first whole sentences; the full finding stays under "More detail and sources" and in the
+  speaker notes. The Report page shows each finding as the report will.
+- **Considered:** only asking for short text in the prompt; cutting at a fixed number of characters.
+- **Why:** "3 to 5 sentences" was being followed with sentences of 40 words, so real summaries reached 144
+  words. Whole sentences are kept, and never cut at "but", so a caveat is not turned into a claim.
+
 
 ## Cost controls
 

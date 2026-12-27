@@ -44,7 +44,8 @@ def submit_from_result(messages):
 
 CHARTS = {"charts": [{"finding": 1, "chart_type": "bar", "source": "t1", "x": "period", "y": ["value"],
                        "title": "Revenue fell in November"}]}
-REPORT = {"title": "Revenue fell in November", "executive_summary": "Revenue changed by {n1} in November.",
+REPORT = {"title": "Revenue fell in November", "key_takeaways": ["Revenue moved by {n1}.", "The cities are not checked."],
+          "executive_summary": "Revenue changed by {n1} in November.",
           "recommendations": ["Find out which cities fell."]}
 AGENT_TURNS = [[text("Sizing the change."), tool("compare_periods", COMPARE)], submit_from_result]
 
@@ -342,7 +343,7 @@ def test_question_a_finding_then_accept_the_correction(app):
     click(at, "Continue: draft the report")
     llm.turns.append([tool("submit_review", {
         "verdict": "wrong", "explanation": "The headline did not say the change was a fall.",
-        "corrected_finding": {"headline": "Revenue fell in November.", "detail": "", "numbers": [ref],
+        "corrected_finding": {"headline": "Revenue fell in November.", "detail": "Fewer orders came in.", "numbers": [ref],
                               "confidence": "likely"}})])
     llm.answers.append({**REPORT, "title": "The corrected title"})
     click(at, "Question this")
@@ -354,5 +355,11 @@ def test_question_a_finding_then_accept_the_correction(app):
     assert state.analysis.result.findings[0].headline == "Revenue fell in November."
     assert "Checkpoint 4" in at.title[0].value and state.report_draft.title == "The corrected title"
     assert any("Finding 1 was corrected" in s.value for s in at.success)
+    # The page shows what the report will: the corrected words, the finding's table and the takeaways.
+    assert any(m.value == "Fewer orders came in." for m in at.markdown)
+    assert any("summary-table" in m.value for m in at.markdown)
+    assert next(t for t in at.text_area if t.label.startswith("Key takeaways")).value.startswith("Revenue moved by {n1}.")
     click(at, "Approve and build the report")
-    assert "Revenue fell in November." in state.report_path.read_text(encoding="utf-8")
+    html = state.report_path.read_text(encoding="utf-8")
+    assert "Revenue fell in November." in html and "Fewer orders came in." in html
+    assert '<ol class="takeaways">' in html and "The cities are not checked." in html   # approving keeps the takeaways

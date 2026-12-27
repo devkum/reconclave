@@ -27,7 +27,8 @@ class ReviewResult(BaseModel):
     numbers: list[NumberRef] = Field(default_factory=list, description=(
         "Every number in the explanation, with its evidence, by the same rules as a finding's numbers."))
     corrected_finding: Finding | None = Field(default=None, description=(
-        "Only when the verdict is wrong: the complete corrected finding, with every number listed."))
+        "Only when the verdict is wrong: the complete corrected finding, with every number listed. The same length "
+        "limits apply: replace the wrong words, do not add an explanation to them."))
     corrected_answer: str = Field(default="", description=(
         "Only when the correction makes the overall answer wrong: the complete new answer. Otherwise empty."))
     corrected_caveats: list[str] = Field(default_factory=list, description=(

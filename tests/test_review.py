@@ -176,3 +176,11 @@ def test_a_second_open_proposal_is_overtaken(state):
     assert second.status == "superseded"
     with pytest.raises(ValueError):
         accept_correction(state, second)
+
+
+def test_a_correction_is_asked_to_stay_short(state):
+    """Claude tends to add its explanation to the finding; the word limits hold for corrections too."""
+    wordy = {**PUNE, "detail": "Pune fell " + "and Delhi did not fall " * 9 + "in November."}
+    review, llm = ask(state, [tool(SUBMIT, fix(wordy))], [tool(SUBMIT, fix())])
+    assert "The detail is 49 words long; the limit is 40." in llm.chat_requests[1]["messages"][-1]["content"][0]["content"]
+    assert review.status == "proposed" and review.after.detail == "" and review.issues == []

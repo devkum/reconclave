@@ -22,8 +22,8 @@ class StoryItem(BaseModel):
         "overall = the size and shape of the main problem; driver = what caused it; follow_up = a deeper look "
         "that adds to the why; context = background a reader needs."))
     link: str = Field(default="", description=(
-        "One short sentence that leads into this finding from the one before, e.g. 'To see whether new sign-ups "
-        "or existing accounts drove the Starter loss, we looked at...'. No digits. Empty for the first finding."))
+        "One short sentence, at most 18 words, that leads into this finding from the one before, e.g. 'To see whether "
+        "new sign-ups or existing accounts drove the Starter loss, we looked at...'. No digits. Empty for the first finding."))
 
 
 class StoryGroup(BaseModel):
@@ -46,8 +46,8 @@ class StoryPlan(BaseModel):
         "The analysis that asks the main question. Not always the first: a follow-up can hold the real answer."))
     title: str = Field(description="The combined report's title, under 12 words, stating the main conclusion. No digits.")
     summary: str = Field(description=(
-        "3 to 5 sentences that tell the whole story in order: the problem, what drove it, what the follow-ups "
-        "showed, what is still uncertain. No digits: the numbers are on the finding slides."))
+        "Two or three short sentences, at most 45 words in total, that tell the story in order: the problem, what "
+        "drove it, what is still uncertain. No digits: the numbers are on the finding slides."))
     groups: list[StoryGroup] = Field(description="One group for one_story; one group per topic for separate_topics.")
     dropped: list[DroppedFinding] = Field(default_factory=list, description=(
         "Findings left out because they don't add to the story's question. A finding that rules something out "

@@ -13,10 +13,15 @@ wrote it, not a chatbot:
   - no "pts" shorthand, and no double negatives ("fell -6.4%")
   - abbreviations in capitals: MRR, never "Mrr" or "mrr" (core/naming.py)
   - none of the filler phrases that make text sound machine-written
+  - short: every part of a report has a word limit (LIMITS)
 
 style_problems() returns one plain sentence per problem. The analytics agent
 gets them back with its findings and one chance to rewrite; the report agent gets them in its retry. Anything
 left is shown to the reviewer, who decides.
+
+Length has a second safety net. If a text is still too long after the rewrite, short() keeps
+its first whole sentences in the report and on the slide, and the full text moves out of the way
+(under "More detail and sources" in the report, into the speaker notes in the deck).
 
 Analogy: the style guide an editor checks a board paper against before it goes out.
 """
@@ -34,6 +39,44 @@ JARGON = re.compile(r"(\{n\d+\}|\d)\s*pts\b", re.IGNORECASE)
 DOUBLE_NEGATIVE = re.compile(r"\b(fell|dropped|declined|decreased|lost|down)\s+(by\s+)?-", re.IGNORECASE)
 FILLER = ["it is worth noting", "it's worth noting", "it is important to note", "it's important to note",
           "notably", "interestingly", "in conclusion", "delve", "overall,", "as an ai", "tool call", "tool result"]
+
+
+# The most words each part may have. The prompts ask for a little less, so a text that is one or two
+# words over is not sent back.
+LIMITS = {"headline": 20, "detail": 40, "next check": 25, "answer": 50,
+          "title": 14, "takeaway": 15, "summary": 45, "recommendation": 25,
+          "story summary": 60, "lead-in": 25}
+
+# A sentence ends at . ! or ? before a capital, a digit, a quote or a placeholder, but not after "vs." or "e.g."
+SENTENCE_END = re.compile(r"(?<=[.!?])(?<!vs\.)(?<!e\.g\.)(?<!i\.e\.)\s+(?=[A-Z0-9\"'({])")
+
+
+def too_long(text: str, part: str) -> list[str]:
+    """A problem if the text is over the limit for that part of the report (a placeholder counts as one word)."""
+    count, limit = len((text or "").split()), LIMITS[part]
+    return [f"The {part} is {count} words long; the limit is {limit}. Keep the point, cut the rest."] if count > limit else []
+
+
+def short(text: str, sentences: int = 2, max_words: int = LIMITS["detail"], slack: int = 15) -> str:
+    """
+    The first whole sentences of a text, up to max_words. The first sentence always stays. If it is more
+    than slack words too long on its own, it is cut at a clause, but never at "but" or "while": what follows those can
+    change the meaning.
+    """
+    kept = []
+    for part in SENTENCE_END.split((text or "").strip())[:sentences]:
+        if kept and len(" ".join(kept + [part]).split()) > max_words:
+            break
+        kept.append(part)
+    out = " ".join(kept)
+    if len(out.split()) > max_words + slack:
+        out = re.split(r";\s+|,\s+(?:and|which)\s+", out)[0].rstrip(".,;") + "."
+    return out
+
+
+def short_check(text: str) -> str:
+    """The "To settle it" card: one check. "Ask for the dates, and confirm the rest" keeps the first half."""
+    return short(text, 1, LIMITS["next check"], slack=0)
 
 
 def style_problems(text: str) -> list[str]:
@@ -71,4 +114,16 @@ def finding_problems(result) -> list[tuple[int, str]]:
             out += [(n, p) for p in style_problems(part)]
     for note in [*result.caveats, *result.not_established]:
         out += [(0, p) for p in style_problems(note)]
+    return out
+
+
+def finding_length_problems(result) -> list[tuple[int, str]]:
+    """
+    (finding number, problem) for every text over its limit; the answer is finding 0. Sent back to Claude
+    with the style problems, but not shown to the reviewer: the report shortens what is left (short()).
+    """
+    out = [(0, p) for p in too_long(result.answer, "answer")]
+    for n, f in enumerate(result.findings, start=1):
+        out += [(n, p) for text, part in ((f.headline, "headline"), (f.detail, "detail"), (f.next_check, "next check"))
+                for p in too_long(text, part)]
     return out

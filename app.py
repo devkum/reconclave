@@ -45,6 +45,7 @@ from core.formatting import format_value, tidy_numbers, unit_from_label
 from core.ingestion import is_date_type
 from core.naming import label
 from core.provenance import trace_all
+from core.writing import short, short_check
 from agents.report_agent import check_draft, fill
 from agents.analytics_agent import analyst_items, estimate_continue_cost
 from agents.helper_agent import ask_about_page
@@ -1091,11 +1092,10 @@ def show_kpis(kpis) -> None:
 
 
 def show_chart(spec, results, key: str) -> None:
-    """Draw a checked ChartSpec from its tool result (a table if it is a table spec)."""
+    """Draw a checked ChartSpec from its tool result. A table spec draws nothing here: the page shows the finding's table."""
     result = results[spec.source]
     fig = build_figure(spec, result, unit_for(spec, result, ss.state.context))
     if fig is None:   # a table spec: the finding's own table shows these rows, so nothing is repeated
-        st.caption(f"{spec.title}: shown as the table under the finding.")
         return
     else:
         # theme=None: draw the chart exactly as our code styled it. Streamlit's own theme would
@@ -1634,6 +1634,23 @@ def story_builder(analyses: list) -> None:
         st.success("Built. Download it below.")
 
 
+def show_report_text(f, spec, results) -> None:
+    """The finding's table and words as the report will show them, so you approve what management will read."""
+    tables = finding_tables(f, results, ss.state.context)
+    if tables:
+        if spec is None or spec.chart_type == "table":
+            st.markdown(tables_html(tables), unsafe_allow_html=True)
+        else:
+            with st.expander("Show the table under the chart"):
+                st.markdown(tables_html(tables), unsafe_allow_html=True)
+    detail, settle = tidy_numbers(f.detail), tidy_numbers(f.next_check or "")
+    st.write(short(detail))
+    if settle:
+        st.caption(f"To settle it: {short_check(settle)}")
+    if short(detail) != detail or short_check(settle) != settle:
+        st.caption("Shortened for the report. The full text is under \"More detail and sources\" there.")
+
+
 def stage_report() -> None:
     state, v = ss.state, ss.version
     run = state.analysis
@@ -1656,22 +1673,27 @@ def stage_report() -> None:
             charts[n] = options[choice]
             if charts[n] is not None:
                 show_chart(charts[n], run.results_by_id, key=f"rchart_{n}_{v}")
+            show_report_text(f, charts[n], run.results_by_id)
             question_box(n, f)
 
     st.subheader("The words", help=term("placeholder"))
     draft = state.report_draft
     title = st.text_input("Title", draft.title, key=f"rtitle_{v}")
+    takeaways_text = st.text_area("Key takeaways (one per line)", "\n".join(draft.key_takeaways), key=f"rtake_{v}",
+                                  height=fit_height(" ".join(draft.key_takeaways)) + 26 * len(draft.key_takeaways))
     summary = st.text_area("Executive summary", draft.executive_summary, key=f"rsum_{v}",
                            height=fit_height(draft.executive_summary))
     recs_text = st.text_area("Recommendations (one per line)", "\n".join(draft.recommendations), key=f"rrecs_{v}",
                              height=fit_height(" ".join(draft.recommendations)) + 26 * len(draft.recommendations))
     edited = ReportDraft(title=title.strip(), executive_summary=summary.strip(),
+                         key_takeaways=[t.strip() for t in takeaways_text.splitlines() if t.strip()],
                          recommendations=[r.strip() for r in recs_text.splitlines() if r.strip()])
 
     numbers = state.report_numbers
     st.markdown("**Preview with the numbers filled in**")
     with st.container(border=True):
         st.markdown(f"**{fill(edited.title, numbers)}**")
+        st.markdown("\n".join(f"{i}. {fill(t, numbers)}" for i, t in enumerate(edited.key_takeaways, start=1)))
         st.write(fill(edited.executive_summary, numbers))
         st.markdown("\n".join(f"- {fill(r, numbers)}" for r in edited.recommendations))
     problems = check_draft(edited, numbers)
