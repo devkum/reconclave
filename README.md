@@ -162,7 +162,7 @@ Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.h
 | `tools/` | The 19 analysis tools; each builds its SQL from the semantic layer |
 | `schemas/` | Pydantic models for everything passed between steps |
 | `dashboard/`, `reports/` | Charts, tables, the HTML report, the deck and the dashboard |
-| `data/`, `tests/` | Demo data generators; 255 tests that run with a fake Claude, at no cost |
+| `data/`, `tests/` | Demo data generators; 263 tests that run with a fake Claude, at no cost |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md) |
 
 Every folder has its own short README with a file-by-file guide.

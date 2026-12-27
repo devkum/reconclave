@@ -1168,8 +1168,8 @@ def show_review(review) -> None:
             for call in review.tool_calls:
                 st.markdown(f"{call.call_id}: {call.name}" + ("  (failed)" if call.result.error else ""))
                 if call.result.rows:
-                    st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)), hide_index=True,
-                                 width="stretch")
+                    st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)).rename(
+                        columns=call.result.args.get("headers") or {}), hide_index=True, width="stretch")
                 for sql in call.result.sql:
                     st.code(sql, language="sql")
     if review.after is not None:
@@ -1345,8 +1345,8 @@ def stage_findings() -> None:
             if call.result.summary:
                 st.json(call.result.summary)
             if call.result.rows:
-                st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)), hide_index=True,
-                             width="stretch")
+                st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)).rename(
+                    columns=call.result.args.get("headers") or {}), hide_index=True, width="stretch")
             for sql in call.result.sql:
                 st.code(sql, language="sql")
 

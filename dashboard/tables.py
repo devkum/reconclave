@@ -19,10 +19,12 @@ import re
 from dataclasses import dataclass, field
 from html import escape
 
+from core.headers import column_header
 from core.naming import is_abbreviation, label, learn, value_text, words
 from core.formatting import format_change, format_period, format_pts, format_value
 from schemas.context import DatasetContext
 from tools.base import ToolResult, pct_change
+from tools.generic import parts_of_total
 
 COUNT_COLUMNS = {"row_count", "rows_a", "rows_b", "rows", "n", "count_a", "count_b"}
 
@@ -497,14 +499,45 @@ def pivot_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
         out.append(["Total", format_value(ta, unit), format_value(tb, unit), format_change(tb - ta, unit),
                     format_change(pct_change(ta, tb), "percent")])
     grain = "week" if "week" in period.lower() else "month" if "month" in period.lower() else "date"
-    header = [label(category)] + [format_period(x[:10], grain) if ISO_DATE.match(x) else value_text(x) for x in (a, b)] \
+    header = [column_header(r, category)] + [format_period(x[:10], grain) if ISO_DATE.match(x) else value_text(x) for x in (a, b)] \
         + ["Change", "% change"]
-    title = r.args.get("title") or f"{label(measure)} by {words(category)}"
+    title = r.args.get("title") or f"{column_header(r, measure)} by {words(category)}"
     return SummaryTable(title=title, header=header, rows=out, numeric=[False, True, True, True, True],
-                        sources=[cid], note=f"{label(measure)}.")
+                        sources=[cid], note=f"{column_header(r, measure)}.")
 
 
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]00:00(:00)?)?$")
+
+
+def one_row_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
+    """
+    A one-row result turned on its side, one line per number, because a single wide row is hard to read:
+      paid_oct_not_nov  failed  refunded  no_invoice        November invoice   Accounts   Share
+      202               5       0         197         ->    No invoice         197        98%
+                                                            Failed invoice     5          2%
+                                                            Total              202        100%
+    Share and Total appear only when the parts add up to the total (parts_of_total). Parts that are zero
+    are then left out; they stay in the sources.
+    """
+    if r.tool != "run_sql" or len(r.rows) != 1:
+        return None
+    row, shown = r.rows[0], formatted_rows(r, context)[0]
+    title = r.args.get("title") or "Result"
+    lines, values = r.args.get("line_label"), r.args.get("value_label")
+    split = parts_of_total(row, r.args.get("total_column") or "")
+    if split:
+        total, parts = split
+        parts = sorted((c for c in parts if row[c]), key=lambda c: -row[c])
+        rows = [[column_header(r, c), str(shown[c]), share_text(row[c] / row[total] * 100)] for c in parts]
+        rows.append(["Total", str(shown[total]), "100%"])
+        return SummaryTable(title=title, header=[lines or "Group", values or "Number", "Share"], rows=rows,
+                            numeric=[False, True, True], sources=[cid])
+    rows = []
+    for c in r.columns[:LIST_ROWS]:
+        text = value_text(shown.get(c, ""))
+        rows.append([column_header(r, c), format_period(text[:10]) if ISO_DATE.match(text) else text])
+    return SummaryTable(title=title, header=[lines or "Measure", values or "Value"], rows=rows,
+                        numeric=[False, True], sources=[cid])
 
 
 def list_table(cid: str, r: ToolResult, context) -> SummaryTable:
@@ -522,11 +555,11 @@ def list_table(cid: str, r: ToolResult, context) -> SummaryTable:
         title = (f"{r.args.get('order', 'top').title()} {plural(humanize(r.args['dimension'].split('.')[-1]))} by "
                  f"{words(r.args['metric'])}, {format_period(r.args.get('period', ''))}")
     else:
-        pivot = pivot_table(cid, r, context)
-        if pivot:
-            return pivot
+        better = one_row_table(cid, r, context) or pivot_table(cid, r, context)
+        if better:
+            return better
         keys = [c for c in r.columns if c not in ("small_sample",)][:6]
-        header, title = [humanize(k) for k in keys], r.args.get("title") or humanize(r.tool)
+        header, title = [column_header(r, k) for k in keys], r.args.get("title") or humanize(r.tool)
     rows_in = r.rows
     if r.tool == "trend":   # A part-covered edge period (a 2-day week) would look like a collapse
         partial = set(r.summary.get("partial_periods_left_out", []))
@@ -650,10 +683,15 @@ def table_html(t: SummaryTable) -> str:
             f"{lines}{note}</div>")
 
 
+def small_title(t: SummaryTable) -> str:
+    return (f"<p style='margin:4px 0;font-size:13px;font-weight:600;color:inherit;opacity:0.85'>{escape(t.title)}</p>"
+            if t.title else "")
+
+
 def tables_html(tables: list[SummaryTable]) -> str:
     """
     A finding's tables as HTML, with the "Where the losses came from" and
-    "Where the gains came from" tables side by side, each under its own small title.
+    "Where the gains came from" tables side by side. Every table sits under its own small title.
     """
     out, i = [], 0
     while i < len(tables):
@@ -664,10 +702,9 @@ def tables_html(tables: list[SummaryTable]) -> str:
                 i += 1
                 group.append(tables[i])
             cells = "".join(
-                f"<div style='flex:1 1 260px;min-width:240px'><p style='margin:4px 0;font-size:13px;font-weight:600;"
-                f"color:inherit;opacity:0.85'>{escape(g.title)}</p>{table_html(g)}</div>" for g in group)
+                f"<div style='flex:1 1 260px;min-width:240px'>{small_title(g)}{table_html(g)}</div>" for g in group)
             out.append(f"<div style='display:flex;flex-wrap:wrap;gap:24px'>{cells}</div>")
         else:
-            out.append(table_html(t))
+            out.append(small_title(t) + table_html(t))
         i += 1
     return "".join(out)

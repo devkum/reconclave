@@ -24,11 +24,14 @@ partner fell?" That is how an analyst separates a cause from a coincidence.
   top_n            the top (or bottom) segments by a metric
 """
 
+import re
 from typing import Literal
 
 import duckdb
 
 import config
+from core.headers import TITLE_WORDS, clean_headers, tidy_header
+from core.naming import MONTHS, MONTHS_OR_WORDS, label
 from schemas.context import DatasetContext
 from tools.base import (
     ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
@@ -70,23 +73,66 @@ CRYPTIC = {"n", "cnt", "ct", "num", "val", "v", "x", "y", "c", "k", "win", "grp"
            "a", "b", "t", "s", "m", "d", "p", "q", "r", "w", "f", "g", "h", "z", "sum", "avg", "count", "max", "min"}
 
 
+CHANGE_WORDS = re.compile(r"\b(change|difference|diff|net|drop|decline|decrease|increase|delta|growth|gap)\b", re.I)
+
+
 def cryptic_columns(columns: list[str]) -> list[str]:
     """Output columns a reader could not understand: one or two letters, or a code word like 'cnt'."""
     return [c for c in columns if c.lower() in CRYPTIC or len(c) <= 2 or c.lower().startswith(("count_star", "sum(", "count("))]
 
 
-def run_sql(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, title: str = "") -> ToolResult:
+def parts_of_total(row: dict, total_column: str = "") -> tuple[str, list[str]] | None:
+    """
+    (total column, part columns) when a one-row result is a total and the parts it splits into:
+      paid_in_oct 202, no_nov_invoice 197, failed_nov_invoice 5, refunded_nov_invoice 0  ->  202 = 197 + 5 + 0
+    The parts must add up exactly. If Claude didn't name the total, code only assumes one for whole numbers
+    of some size where no column is a change and the parts are about the same months. "Oct 100, Nov 80,
+    lost 20" also adds up, and 80 and 20 are not parts of the 100.
+    """
+    if len(row) < 3 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in row.values()):
+        return None
+    named = next((c for c in row if c.lower() == total_column.strip().lower()), None)
+    total = named or next(iter(row))
+    parts = [c for c in row if c != total]
+    if not row[total] or abs(sum(row[c] for c in parts) - row[total]) > 1e-6 * row[total]:
+        return None
+    if named is None:
+        months = [{w for w in c.lower().split("_") if w in MONTHS or w in MONTHS_OR_WORDS} for c in parts]
+        if (row[total] < 20 or not all(float(v).is_integer() for v in row.values())
+                or any(CHANGE_WORDS.search(c.replace("_", " ")) for c in row) or any(m != months[0] for m in months)):
+            return None
+    return total, parts
+
+
+def run_sql(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, title: str = "",
+            headers: dict[str, str] | None = None, line_label: str = "", value_label: str = "",
+            total_column: str = "") -> ToolResult:
     columns, rows, ran = run_query(con, sql)
-    bad = cryptic_columns(columns)
+    given = {k.lower() for k, v in (headers or {}).items() if v}
+    bad = cryptic_columns([c for c in columns if c.lower() not in given])
     if bad:
         raise ToolError(
             f"Rename these output columns so a reader understands them without the SQL: {', '.join(bad)}. Use "
             f"words, e.g. COUNT(*) AS orders, and label periods with real dates ('Before 1 Nov 2026'), not A/B.")
+    shown, problems = clean_headers(columns, headers or {})
+    if len(title.split()) > TITLE_WORDS:
+        problems.append(f"the title has {len(title.split())} words, use at most {LIMITS['title']}")
+    if problems:
+        raise ToolError(
+            "The query is fine, but its table isn't ready for a report. " + "; ".join(problems) + ". Run it again "
+            "with the same sql and a short header for each of these columns in `headers`, e.g. "
+            '{"with_no_nov_invoice": "No invoice"}. Put what all columns share in the title.')
+    note = ""
+    if total_column and len(rows) == 1 and parts_of_total(rows[0], total_column) is None:
+        note = (f"The other columns don't add up to {total_column}, so they are not its parts: something is "
+                "missing or counted twice. Don't present them as a split of it.")
+    args = {"sql": sql, "title": label(title, keep_case=True), "headers": shown, "line_label": tidy_header(line_label),
+            "value_label": tidy_header(value_label), "total_column": total_column}
     return ToolResult(
-        tool="run_sql", args={"sql": sql, "title": title}, columns=columns, rows=rows[: config.TOOL_MAX_ROWS],
+        tool="run_sql", args=args, columns=columns, rows=rows[: config.TOOL_MAX_ROWS],
         row_count=len(rows), sql=[ran],
         note=NO_DATA if not rows else (
-            f"Showing {config.TOOL_MAX_ROWS} of {len(rows)} rows." if len(rows) > config.TOOL_MAX_ROWS else ""),
+            f"Showing {config.TOOL_MAX_ROWS} of {len(rows)} rows." if len(rows) > config.TOOL_MAX_ROWS else note),
     )
 
 

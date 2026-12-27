@@ -38,6 +38,7 @@ download a sharp PNG named after the chart.
 import plotly.graph_objects as go
 
 from core.formatting import format_change, format_period, format_value
+from core.headers import column_header
 from core.naming import label, words
 from schemas.context import DatasetContext
 from schemas.report import ChartSpec
@@ -97,7 +98,7 @@ def default_spec(finding: int, call_id: str, result: ToolResult, question_type: 
         "active_users": ("line", "period", ["active"], f"Active per {result.args.get('grain', 'period')}"),
         "funnel": ("bar", "step", ["entities"], "Funnel: how many reach each step"),
     }
-    chart_type, x, y, title = choices.get(result.tool, ("table", result.columns[0], [], f"Result of {call_id}"))
+    chart_type, x, y, title = choices.get(result.tool, ("table", result.columns[0], [], result.args.get("title") or f"Result of {call_id}"))
     if not all(c in result.columns for c in [x, *y]):
         chart_type, x, y = "table", result.columns[0], []
     return ChartSpec(finding=finding, chart_type=chart_type, source=call_id, x=x, y=y, title=title)
@@ -261,7 +262,7 @@ def series_name(column: str, result: ToolResult) -> str:
     """value_a -> the period it stands for, written for people (Oct 2026), so the legend says what each colour is."""
     names = {"value_a": result.args.get("period_a"), "value_b": result.args.get("period_b")}
     name = names.get(column)
-    return format_period(name) if name else humanize_name(column)
+    return format_period(name) if name else column_header(result, column)
 
 
 def style(fig: go.Figure, spec: ChartSpec, unit: str, legend: bool, n: int = 0) -> go.Figure:

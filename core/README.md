@@ -14,6 +14,7 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | `semantic_checks.py` | Checks Claude's semantic layer against the data, incl. join match rates |
 | `sql_guard.py` | Checks every SQL query before it runs |
 | `provenance.py` | Matches every number to the tool result it cites, and repeats every calculation |
+| `headers.py` | Checks and tidies the column headers of a query result, so tables read like a person made them |
 | `unique_counts.py` | Counts again where a total may include the same account, customer or order twice |
 | `stats.py` | The statistics behind the statistical lens (no extra libraries) |
 | `writing.py` | The house style check on Claude's words |
