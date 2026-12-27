@@ -27,6 +27,7 @@ import duckdb
 import config
 from core import database, dq_checks, sql_guard
 from core.ingestion import profile_table
+from core.ties import settle_ties
 from schemas.context import DerivedColumn
 from schemas.quality import CleaningProposal, CleaningStep, DateOrderRule, DQReport
 
@@ -74,6 +75,12 @@ def check_step(step: CleaningStep, con: duckdb.DuckDBPyConnection, input_table: 
         return step
 
     source = input_table or step.table
+    # "Keep the latest" needs a rule for two rows with the same time. It goes into the SQL you see, so what is
+    # shown is what runs.
+    settled = settle_ties(step.sql, _columns_of(con, source))
+    if step.original_sql == step.sql:
+        step.original_sql = settled
+    step.sql = settled
     sql = step.sql.replace(INPUT, source)
     guard = sql_guard.validate_sql(sql, database.get_catalog(con), add_limit=False)
     if not guard.ok:

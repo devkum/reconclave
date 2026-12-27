@@ -3,6 +3,7 @@ Tests for cleaning: the checks on each step, applying, editing and reverting,
 the before/after quality score, and the two agents (with FakeLLM).
 """
 
+import duckdb
 import pytest
 
 from agents.quality_agent import explain_issues
@@ -10,7 +11,7 @@ from agents.transform_agent import propose_cleaning
 from core import cleaning, database, dq_checks
 from core.ingestion import profile_all
 from schemas.context import DatasetContext
-from schemas.quality import CleaningStep, DateOrderRule
+from schemas.quality import CleaningProposal, CleaningStep, DateOrderRule
 from tests.conftest import context_dict, make_db
 from tests.fakes import FakeLLM
 
@@ -169,3 +170,30 @@ def test_agents_explain_and_propose(messy_db):
     assert steps[0].rows_changed == 1 and steps[0].error == ""
     assert "{input}" in steps[1].error          # shown to you with the reason, not silently dropped
     assert all(s.status == "proposed" for s in steps)  # nothing approved until you say so
+
+
+def test_keep_one_row_per_id_always_keeps_the_same_row(tmp_path):
+    """Two reviews with the same id and the same time: the rule ends in a tie, so code settles it."""
+    from core.ties import settle_ties
+    kept = set()
+    for n, order in enumerate(("ASC", "DESC")):          # the same rows, stored in a different order
+        path = tmp_path / f"t{n}.duckdb"
+        with duckdb.connect(str(path)) as con:
+            con.execute(f"CREATE TABLE reviews AS SELECT 'R' || (i % 50) AS review_id, i AS order_no, i % 5 AS score, "
+                        f"DATE '2026-10-01' AS answered FROM range(200) t(i) ORDER BY i {order}")
+        step = cleaning.steps_from_proposal(CleaningProposal.model_validate({"steps": [{
+            "table": "reviews", "title": "Keep the latest answer", "why": "Repeats.", "fixes_issues": [],
+            "sql": "SELECT * FROM {input} QUALIFY ROW_NUMBER() OVER (PARTITION BY review_id ORDER BY answered DESC) = 1"}],
+            "not_fixed": []}))[0]
+        step.status = "approved"
+        cleaning.rebuild([step], path)
+        assert step.sql == step.original_sql and '"order_no"' in step.sql      # what you see is what ran
+        with duckdb.connect(str(path)) as con:
+            kept.add(tuple(con.execute("SELECT * FROM clean_reviews ORDER BY review_id").fetchall()))
+    assert len(kept) == 1 and len(next(iter(kept))) == 50
+    plain = "SELECT DISTINCT * FROM {input}"
+    assert settle_ties(plain, ["a", "b"]) == plain       # nothing is picked by order, so nothing changes
+    joined = ("SELECT r.* FROM {input} r JOIN orders o ON o.id = r.id "
+              "QUALIFY ROW_NUMBER() OVER (PARTITION BY r.id ORDER BY o.day) = 1")
+    assert '"r"."score"' in settle_ties(joined, ["id", "score"])
+    assert settle_ties("not sql {input}", ["a"]) == "not sql {input}"
