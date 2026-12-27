@@ -35,8 +35,8 @@ from pydantic import ValidationError
 
 import config
 from agents.analytics_agent import (
-    AgentRun, ToolCall, context_as_text, data_coverage, format_problems, inline_refs, number_feedback,
-    tool_definitions, writing_feedback, writing_issues,
+    AgentRun, ToolCall, context_as_text, data_coverage, format_problems, inline_refs, length_issues,
+    number_feedback, tool_definitions, writing_feedback, writing_issues,
 )
 from core.llm import LLMError, load_prompt
 from core.provenance import check_findings, listed_issues, text_issues, text_numbers, trace_all
@@ -318,16 +318,21 @@ def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str,
         style += [i for i in writing_issues(apply_correction(run.result, review.finding, result))
                   if i.finding == review.finding or (i.finding == 0 and result.corrected_answer)]
 
+    long = []   # a correction must not grow the finding: it has the same word limits
+    if result.verdict == "wrong":
+        long = [i for i in length_issues(apply_correction(run.result, review.finding, result))
+                if i.finding == review.finding or (i.finding == 0 and result.corrected_answer)]
+
     numbers = in_words + in_fix
-    if (numbers and fixes_left["numbers"] > 0) or (style and fixes_left["writing"] > 0):
+    if (numbers and fixes_left["numbers"] > 0) or (style + long and fixes_left["writing"] > 0):
         content = ""
         if numbers:
             fixes_left["numbers"] -= 1
             content += number_feedback(numbers).replace("other_numbers.", "other_numbers, and numbers in the "
                                                         "explanation go in numbers.")
-        if style:
+        if style or long:
             fixes_left["writing"] -= 1
-            content += writing_feedback(style)
+            content += writing_feedback(style + long)
         return content + f"Then call {SUBMIT} again."
 
     review.result, review.issues = result, numbers + style

@@ -16,8 +16,9 @@ approved by the reviewer). Decide how they fit together.
    side findings, each with a one-sentence reason a reviewer can judge ("Repeats finding 2 with less detail",
    "About support tickets, not the revenue drop"). Every finding must be either in a group or in dropped,
    exactly once.
-5. Write the joining text: a title stating the main conclusion, a 3 to 5 sentence summary that tells the story
-   in order, and a one-sentence link before each finding after the first.
+5. Write the joining text: a title stating the main conclusion, a summary of two or three short
+   sentences (at most 45 words in total) that tells the story in order, and a one-sentence link of at most
+   18 words before each finding after the first. Code counts the words.
 
 Writing rules: plain business English, no "I", no digits anywhere in your text (the numbers live on the
 finding slides, checked by code), abbreviations in capitals (MRR, AOV), no double negatives.

@@ -59,6 +59,8 @@ Cite each of these numbers from the breakdown_by result that returned it. Code s
 - Write abbreviations in capitals, the way the business does: MRR, AOV, EMEA, never "Mrr" or "mrr". Write metric names as words ("average order value"), not as snake_case.
 - Plain business words. No jargon, no SQL, no tool names, no ids like t3 in the text. No filler such as "it is worth noting", "notably", "interestingly", "overall", "in conclusion".
 - Short sentences. One idea each.
+- Be brief. Code counts the words and sends back anything too long. Headline: one sentence, at most 15 words, with one or two numbers at most. Detail: one or two sentences, at most 30 words in total. Next check: one sentence, at most 20 words. Answer: at most 40 words. At most four data notes.
+- When there is more to say, choose. Keep what changes the reader's decision and cut the rest: the table and the sources carry the counts. Example. Too long: "Of the 200 accounts invoiced in October but not in November, 195 had only a paid October invoice, 3 had a failed one and 2 had one that was later refunded." Right: "Nearly all of the 200 accounts that stopped had paid in October."
 
 ## Statistical checks
 

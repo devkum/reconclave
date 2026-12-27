@@ -99,9 +99,11 @@
       </div>
     </div>
     {% if f.chart %}<div class="card tables">{% for t in f.tables %}{{ t | safe }}{% endfor %}</div>{% endif %}
-    {% if f.numbers %}
+    {% if f.numbers or f.full_text %}
     <details class="sources">
-      <summary>Show sources</summary>
+      <summary>{{ "More detail and sources" if f.full_text else "Show sources" }}</summary>
+      {% for t in f.full_text %}<p>{{ t }}</p>{% endfor %}
+      {% if f.numbers %}
       <table class="data">
         <tr><th class="num">Number</th><th>What it is</th><th>How it was obtained</th><th>Source</th></tr>
         {% for n in f.numbers %}
@@ -110,6 +112,7 @@
             <td>{{ n.sources }}{% if not n.traced %} <span class="untraced">not traced</span>{% endif %}</td></tr>
         {% endfor %}
       </table>
+      {% endif %}
     </details>
     {% endif %}
   </section>

@@ -47,7 +47,7 @@ import config
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
 from core.provenance import check_findings
-from core.writing import finding_problems
+from core.writing import finding_length_problems, finding_problems
 from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, ProvenanceIssue
 from schemas.context import DatasetContext
 from tools.base import ToolResult, resolve_table
@@ -446,6 +446,12 @@ def writing_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
             for n, p in finding_problems(result)]
 
 
+def length_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
+    """Texts over their word limit, in the same shape. Only used to ask Claude for a shorter version."""
+    return [ProvenanceIssue(finding=n, value="", evidence="", problem=p, severity="warning")
+            for n, p in finding_length_problems(result)]
+
+
 def check_message(issues: list[ProvenanceIssue]) -> str:
     """One line on how the number check went."""
     if not issues:
@@ -491,16 +497,17 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log) -> dict:
 
     issues = check_findings(result, run.results_by_id)
     writing = writing_issues(result)
-    if (issues and fixes_left["numbers"] > 0) or (writing and fixes_left["writing"] > 0):
+    too_long = length_issues(result)
+    if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0):
         log("findings_rejected", reason="provenance" if issues else "writing",
-            issues=[i.model_dump() for i in issues + writing])
+            issues=[i.model_dump() for i in issues + writing + too_long])
         content = ""
         if issues:
             fixes_left["numbers"] -= 1
             content += number_feedback(issues)
-        if writing:
+        if writing or too_long:
             fixes_left["writing"] -= 1
-            content += writing_feedback(writing)
+            content += writing_feedback(writing + too_long)
         run.draft = (result, issues + writing)
         return {"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                 "content": content + "Then call submit_findings again."}

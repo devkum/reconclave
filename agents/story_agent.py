@@ -20,6 +20,7 @@ a storyline, before a reviewer signs it off.
 
 from core.llm import load_prompt
 from core.provenance import text_numbers
+from core.writing import LIMITS, short, too_long
 from schemas.story import StoryPlan
 
 
@@ -61,15 +62,29 @@ def plan_problems(plan: StoryPlan, analyses: list, check_digits: bool = True) ->
     return problems
 
 
+def story_length_problems(plan: StoryPlan) -> list[str]:
+    """Joining text over its word limit. Worth one rewrite, never a reason to refuse the plan."""
+    links = [i.link for g in plan.groups for i in g.items]
+    return too_long(plan.summary, "story summary") + [p for link in links for p in too_long(link, "lead-in")]
+
+
+def shorten_story(plan: StoryPlan) -> StoryPlan:
+    """The safety net for length: a summary still over its limit keeps its first whole sentences."""
+    if not too_long(plan.summary, "story summary"):
+        return plan
+    return plan.model_copy(update={"summary": short(plan.summary, 3, LIMITS["story summary"])})
+
+
 def propose_story(analyses: list, llm, logger=None, model: str | None = None) -> tuple[StoryPlan | None, list[str]]:
     """Returns (plan, problems). plan is None when even the retry failed; then use the manual order."""
     prompt = brief(analyses)
     extra = {"model": model} if model else {}   # the sidebar model: judging a storyline benefits from Sonnet
     plan = llm.ask(stage="story", system=load_prompt("story"), prompt=prompt, output_schema=StoryPlan, **extra)
-    problems = plan_problems(plan, analyses)
+    problems = plan_problems(plan, analyses) + story_length_problems(plan)
     if problems:
         retry = prompt + "\n\nYour previous plan had these problems. Fix all of them:\n- " + "\n- ".join(problems)
         plan = llm.ask(stage="story", system=load_prompt("story"), prompt=retry, output_schema=StoryPlan, **extra)
+        plan = shorten_story(plan)
         problems = plan_problems(plan, analyses)
     if logger is not None:
         logger.log("story_proposed", plan=plan.model_dump(), problems=problems)
@@ -91,7 +106,9 @@ def revise_story(analyses: list, plan: StoryPlan, picks: list[tuple[int, int]], 
     for attempt in range(2):
         ask = prompt if not problems else prompt + "\n\nFix these problems:\n- " + "\n- ".join(problems)
         new = llm.ask(stage="story", system=load_prompt("story"), prompt=ask, output_schema=StoryPlan, **extra)
-        problems = plan_problems(new, analyses)
+        long = story_length_problems(new) if attempt == 0 else []
+        new = new if long else shorten_story(new)
+        problems = plan_problems(new, analyses) + long
         used = {(i.analysis, i.finding) for g in new.groups for i in g.items}
         if used != set(picks):
             problems.append("The story must use exactly the reviewer's findings: "

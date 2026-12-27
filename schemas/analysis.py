@@ -116,11 +116,11 @@ class NumberRef(BaseModel):
 
 class Finding(BaseModel):
     headline: str = Field(description=(
-        "The conclusion in one sentence a manager can repeat: the 'so what', not a description of a table. "
-        "Third person, never 'I' or 'we'."))
+        "The conclusion in one sentence of at most 15 words that a manager can repeat: the 'so what', not a "
+        "description of a table. Third person, never 'I' or 'we'."))
     detail: str = Field(description=(
-        "Two or three sentences: the mechanism or cause, and the evidence that supports it. Do not restate "
-        "the table; add what it cannot show."))
+        "One or two short sentences, at most 30 words in total: the mechanism or cause, or what it means. Do not "
+        "restate the table; add what it cannot show."))
     numbers: list[NumberRef] = Field(description="Every number used in the headline and detail, with its evidence.")
     confidence: Confidence = Field(description=(
         "established: the tool results show it directly. "
@@ -128,16 +128,18 @@ class Finding(BaseModel):
         "not_established: the data cannot show it either way."
     ))
     next_check: str = Field(default="", description=(
-        "For likely or not_established findings: the one specific check that would settle it, e.g. 'Ask the "
-        "delivery team whether DP03 changed its service in late October'. Empty if established."))
+        "For likely or not_established findings: the one specific check that would settle it, in one "
+        "sentence of at most 20 words, e.g. 'Ask the delivery"
+        " team whether DP03 changed its service in late October'. Empty if established."))
 
 
 class AnalysisResult(BaseModel):
-    answer: str = Field(description="Two or three sentences that answer the question directly.")
+    answer: str = Field(description="One or two sentences, at most 40 words in total, that answer the question directly.")
     findings: list[Finding] = Field(description="The findings, most important first.")
     caveats: list[str] = Field(description=(
-        "Data notes: short neutral statements of what limits the conclusions (data gaps, small samples, cleaning "
-        "choices, a check that could not be run). Third person, e.g. 'Order counts by partner are not in the data.'"))
+        "Data notes, at most four, each one short sentence: what limits the conclusions (most important first: "
+        "data gaps, small samples, cleaning choices,"
+        " a check that could not be run). Third person, e.g. 'Order counts by partner are not in the data.'"))
     not_established: list[str] = Field(description=(
         "Parts of the question the data cannot answer, why, and what data would answer them. Say plainly that the "
         "data cannot show it rather than guess."

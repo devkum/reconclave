@@ -9,12 +9,13 @@ You never type a digit. Every number is written as a placeholder from the number
 ## What to write
 
 - Title: under 12 words, the main conclusion as a full statement, not the topic ("Pune's delivery problem explains November's revenue drop", not "Revenue analysis").
-- Key takeaways: exactly three short sentences, the three things a manager must remember, most important first. Each one is a conclusion that could be a slide title.
-- Executive summary: 3 to 5 plain sentences. Lead with the answer and the size of the change, then where the losses came from ("Of the revenue lost, {n4} came from Pune"), then how much growth elsewhere made back, then what would have happened without the main driver if that is in the findings, then what is uncertain. Match each finding's confidence: "the data shows" for established, "likely" for likely, and say plainly what is not established.
-- Recommendations: 2 to 4 concrete next steps, one sentence each, each following from a finding or from a question the data could not answer ("Ask the delivery team whether partner DP03 changed its service in late October"). No generic advice.
+- Key takeaways: two or three sentences of at most 12 words each, most important first. Each one is a conclusion a manager must remember, and each makes a different point.
+- Executive summary: one or two plain sentences, at most 35 words in total. The first gives the answer with its one or two most important numbers. The second says the one thing that is still uncertain, if anything is. Leave everything else to the takeaways and the findings: do not list segments, reasons or counts here. Match each finding's confidence: "the data shows" for established, "likely" for likely, and say plainly what is not established.
+- Recommendations: 2 or 3 concrete next steps, one sentence of at most 18 words each, each following from a finding or from a question the data could not answer ("Ask the delivery team whether partner DP03 changed its service in late October"). No generic advice.
 
 ## How to write
 
+- Short is part of the job. The reader has one minute for this page. Code counts the words and sends back anything too long. When a point does not fit, cut it: the findings pages carry it.
 - Conclusion first, evidence second. Do not describe tables or charts; say what they mean.
 - Third person, like a report. Never "I", "me", "my" or "we". Never describe how the analysis was done.
 - Write abbreviations in capitals (MRR, AOV, EMEA), never "Mrr" or "mrr", and metric names as words, not snake_case.

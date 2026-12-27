@@ -27,6 +27,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers, unit_from_label
 from core.naming import learn
+from core.writing import short, short_check
 from dashboard.tables import finding_tables, humanize, tables_html
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
 from reports.style import BASE_CSS, font_css
@@ -70,9 +71,12 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
         html = chart_html(spec, results, state.context, first_chart) if spec else ""
         if spec and "<div" in html:
             first_chart = False
+        detail, settle = tidy_numbers(f.detail), tidy_numbers(f.next_check or "")
+        # The card shows the point; anything beyond it waits under "More detail and sources".
+        cut = [t for t, shown in ((detail, short(detail)), (settle, short_check(settle))) if t != shown]
         findings.append({
-            "headline": f.headline, "detail": tidy_numbers(f.detail), "confidence": CONFIDENCE[f.confidence],
-            "next_check": tidy_numbers(f.next_check or ""), "role": story.get(n, ("", ""))[0], "link": story.get(n, ("", ""))[1],
+            "headline": f.headline, "detail": short(detail), "full_text": cut, "confidence": CONFIDENCE[f.confidence],
+            "next_check": short_check(settle), "role": story.get(n, ("", ""))[0], "link": story.get(n, ("", ""))[1],
             "tables": [tables_html(finding_tables(f, results, state.context))],
             "confidence_key": f.confidence, "chart": html, "chart_source": spec.source if spec else "",
             "numbers": [{"display": format_value(r.value, unit_from_label(r.label)), "label": r.label,

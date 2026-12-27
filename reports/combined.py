@@ -22,6 +22,7 @@ from pathlib import Path
 
 from agents.analytics_agent import AgentRun, ToolCall
 from agents.report_agent import fill
+from core.writing import LIMITS, short
 from schemas.analysis import CALCULATED, AnalysisResult, ProvenanceIssue
 from schemas.report import ReportDraft
 
@@ -92,7 +93,7 @@ def combine(analyses: list, picks: list[tuple[int, int]]):
         f"Combined findings from {len(parts)} analyses",
         key_takeaways=[f.headline for f in findings][:5],
         executive_summary=" ".join(summary(p) for p in parts) if len(parts) == 1 else
-        " ".join(f"Analysis {p.number} ({p.question.rstrip('?')}): {summary(p)}" for p in parts),
+        " ".join(f"Analysis {p.number} ({p.question.rstrip('?')}): {short(summary(p), 1)}" for p in parts),
         recommendations=list(dict.fromkeys(recommendations))[:4],
     )
     kpis = next((p.kpis for p in reversed(parts) if p.kpis), [])
@@ -250,7 +251,7 @@ def build_story(state, analyses: list, plan) -> tuple[Path, Path]:
             headlines[g.topic] = [by_number[i.analysis].analysis.result.findings[i.finding - 1].headline
                                   for i in g.items]
             r, c, k, d, kp, _ = combine_story(analyses, plan, items=g.items, title=g.topic, summary=" ")
-            d = d.model_copy(update={"executive_summary": r.result.answer})   # that topic's own approved answer
+            d = d.model_copy(update={"executive_summary": short(r.result.answer, max_words=LIMITS["answer"])})   # that topic's own approved answer
             r.result.caveats = [x for x in r.result.caveats if not x.startswith("Also checked:")]   # on Overview
             v = copy.copy(state)
             v.analysis, v.charts, v.kpis = r, c, k

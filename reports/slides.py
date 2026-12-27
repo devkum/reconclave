@@ -55,6 +55,7 @@ from pptx.util import Emu, Inches, Pt
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers
 from core.naming import learn, words
+from core.writing import short, short_check
 from dashboard.charts import bridge, bridge_range, chart_rows, is_change, is_number, series_name, unit_for
 from dashboard.tables import SummaryTable, finding_tables, formatted_rows, humanize
 from schemas.report import ChartSpec, ReportDraft
@@ -302,7 +303,10 @@ class Deck:
         background = slide.background.fill
         background.solid()
         background.fore_color.rgb = PAPER
-        box = add_text(slide, no_period(title), MARGIN, TITLE_TOP, CONTENT_W, TITLE_H, size=SIZE_TITLE, bold=True,
+        # The title grows upwards from the body, so a very long one steps down in size instead of leaving the slide.
+        size = next((z for z in (SIZE_TITLE, 24, 20)
+                     if text_height(title, z, CONTENT_W, char_w=0.6) <= TITLE_H - Inches(0.3)), 18)
+        box = add_text(slide, no_period(title), MARGIN, TITLE_TOP, CONTENT_W, TITLE_H, size=size, bold=True,
                        color=NAVY, anchor=MSO_ANCHOR.BOTTOM, space_after=0, head=True)
         if eyebrow:
             # The small orange label is the first paragraph of the title's own box, so it sits just above the
@@ -764,23 +768,6 @@ def lead_line(slide, text: str) -> Emu:
     return E(top + h + Inches(0.3))
 
 
-def short(text: str, sentences: int = 2, max_words: int = 35) -> str:
-    """
-    Slide text is short: the first sentences, up to about 35 words. The report keeps
-    the full text, and the full text also goes in the slide's speaker notes.
-    """
-    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
-    kept = []
-    for part in parts[:sentences]:
-        if kept and len(" ".join(kept + [part]).split()) > max_words:
-            break
-        kept.append(part)
-    out = " ".join(kept)
-    if len(out.split()) > max_words + 15:   # one very long sentence: cut at a clause
-        out = re.split(r";\s+|,\s+(?:and|but|while|which)\s+", out)[0].rstrip(",;") + "."
-    return out
-
-
 RIGHT_SLACK = 1.05   # a little room to spare: Google Slides and Keynote set text slightly differently
 
 
@@ -797,9 +784,11 @@ def right_column(slide, f, top, bottom) -> None:
     space = bottom - top
     head = Inches(0.45)
     full = tidy_numbers(f.detail)
-    detail, settle = short(full), short(tidy_numbers(f.next_check or ""), sentences=1, max_words=30)
-    if detail != full:
-        slide.notes_slide.notes_text_frame.text = "What it means: " + full
+    full_check = tidy_numbers(f.next_check or "")
+    detail, settle = short(full), short_check(full_check)
+    notes = "What it means: " + full + (f"\nTo settle it: {full_check}" if full_check else "")
+    if (detail, settle) != (full, full_check):
+        slide.notes_slide.notes_text_frame.text = notes
     gap = Inches(0.2) if settle else 0
 
     def need(text, size):
@@ -831,7 +820,7 @@ def right_column(slide, f, top, bottom) -> None:
                     break
                 kept = (kept + " " + word).strip()
             kept += "…"
-        slide.notes_slide.notes_text_frame.text = "What it means: " + full
+        slide.notes_slide.notes_text_frame.text = notes
         detail = (kept[:-1] + "…" if kept.endswith(";") else kept) + more
     panel(slide, x0, top, w0, card_h)
     y = top + pad
