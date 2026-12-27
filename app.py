@@ -640,10 +640,23 @@ def metric_helper(edited_context, v: int) -> None:
 # ---------------------------------------------------------------------------
 
 def issues_frame(report) -> pd.DataFrame:
-    return pd.DataFrame([{
-        "#": n, "severity": i.severity, "issue": issue_name(i).replace("`", ""), "table": i.table,
-        "rows": i.rows_affected, "%": i.pct_affected, "found by code": i.description, "Claude's explanation": i.explanation,
-    } for n, i in enumerate(report.issues, start=1)])
+    """Every issue on one line with what Claude suggests; the ones that need a decision come first."""
+    fixes, rows = fixes_by_issue(), []
+    for n, i in enumerate(report.issues, start=1):
+        if n in fixes:
+            advice = f"Fix ({join_labels(fixes[n])})"
+        else:
+            advice = label_for(i, i.recommended_action if needs_decision(n, i, fixes) else "leave")
+        rows.append({"#": n, "severity": i.severity, "issue": issue_name(i).replace("`", ""), "table": i.table,
+                     "rows": i.rows_affected, "%": i.pct_affected, "Claude suggests": advice,
+                     "found by code": i.description})
+    rows.sort(key=lambda r: not needs_decision(r["#"], report.issues[r["#"] - 1], fixes))
+    return pd.DataFrame(rows)
+
+
+def needs_decision(n: int, issue, fixes: dict[int, list]) -> bool:
+    """True when Claude suggests a change for this issue: one of its steps, or an action of its own."""
+    return n in fixes or issue.recommended_action in set(actions_for(issue)) - {"leave"}
 
 
 def ok_key(step) -> str:
@@ -710,11 +723,12 @@ def stage_cleaning() -> None:
     st.caption(f"{len(report.issues)} issue{'' if len(report.issues) == 1 else 's'} found  ·  quality score "
                f"{report.quality_score} / 100", help=term("quality_score"))
     start_choices(report)
-    user_steps, actions = issue_actions_section(report)
-
     if report.issues:
-        with st.expander(f"See all {len(report.issues)} issues as a table"):
-            st.dataframe(issues_frame(report), hide_index=True, width="stretch")
+        st.subheader("All issues")
+        st.dataframe(issues_frame(report), hide_index=True, width="stretch",
+                     height=35 * (min(len(report.issues), 10) + 1) + 3,   # 10 rows, then it scrolls
+                     column_config={"rows": st.column_config.NumberColumn(format="localized", width=70)})
+    user_steps, actions = issue_actions_section(report)
 
     usable = [s for s in claude_steps() if not s.error]
     if claude_steps():
@@ -815,13 +829,13 @@ def claude_steps() -> list:
 
 def issue_actions_section(report) -> tuple[list, dict]:
     """
-    Every issue with its reason and an action you can change: first the ones where something should
-    happen, then, folded, the ones Claude would leave alone. Returns your own actions as checked
+    Every issue with its reason and an action you can change, in two folded groups: the ones where
+    something should happen, then the ones Claude would leave alone. Returns your own actions as checked
     cleaning steps, and your choices (to pre-fill later).
     """
     fixes, reasons = fixes_by_issue(), {x.issue_number: x.reason for x in ss.state.not_fixed}
     numbered = list(enumerate(report.issues, start=1))
-    decide = [n for n, i in numbered if n in fixes or i.recommended_action in set(actions_for(i)) - {"leave"}]
+    decide = [n for n, i in numbered if needs_decision(n, i, fixes)]
     steps, chosen = [], {}
 
     def show(n, issue) -> None:
@@ -830,11 +844,12 @@ def issue_actions_section(report) -> tuple[list, dict]:
             steps.append(step)
 
     if decide:
-        st.subheader(f"{len(decide)} issue{' needs' if len(decide) == 1 else 's need'} your decision")
-        for n, issue in numbered:
-            if n in decide:
-                with st.container(border=True, key=f"decide_{n}_{ss.version}"):
-                    show(n, issue)
+        with st.expander(f"**{len(decide)} issue{' needs' if len(decide) == 1 else 's need'} your decision.** "
+                         "Open to see what Claude suggests or choose something else"):
+            for n, issue in numbered:
+                if n in decide:
+                    with st.container(border=True, key=f"decide_{n}_{ss.version}"):
+                        show(n, issue)
     elif numbered:
         st.subheader("No issue needs a fix")
     rest = [(n, i) for n, i in numbered if n not in decide]
