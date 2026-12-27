@@ -21,9 +21,11 @@ from core import sql_guard
 from core.database import get_catalog
 from core.ingestion import is_date_type
 from schemas.context import ContextCheck, DatasetContext
+from tools.base import reachable
 
 LOW_MATCH_WARNING = 0.95  # below this, warn
 LOW_MATCH_ERROR = 0.50    # below this, the join is almost certainly wrong
+MAX_DERIVED, MAX_LABELS = 3, 12   # helper columns per dataset, and groups in each
 
 
 def q(name: str) -> str:
@@ -80,7 +82,15 @@ def check_context(context: DatasetContext, con: duckdb.DuckDBPyConnection) -> Co
         if t.table not in raw_tables:
             err(f"Table '{t.table}' does not exist. Tables: {', '.join(sorted(raw_tables))}.")
             continue
-        if t.time_column:
+        if t.time_column and "." in t.time_column:   # a detail table dated by its parent table
+            where, column = t.time_column.split(".", 1)
+            if not column_exists(where, column):
+                err(f"Time column '{t.time_column}' of table '{t.table}' does not exist.")
+            elif not is_date_type(column_type(where, column)):
+                err(f"Time column '{t.time_column}' of table '{t.table}' is not a date or timestamp.")
+            elif not reachable(context, t.table, where):
+                err(f"Table '{t.table}' is dated by '{t.time_column}', but no approved join leads from it to '{where}'.")
+        elif t.time_column:
             if not column_exists(t.table, t.time_column):
                 err(f"Time column '{t.table}.{t.time_column}' does not exist.")
             elif not is_date_type(column_type(t.table, t.time_column)):
@@ -116,6 +126,35 @@ def check_context(context: DatasetContext, con: duckdb.DuckDBPyConnection) -> Co
             err(f"Join {label} matches only {r.match_rate:.1%} of rows, so it is probably wrong.")
         elif r.match_rate < LOW_MATCH_WARNING:
             warn(f"Join {label} matches {r.match_rate:.1%} of rows; the rest point at nothing.")
+
+    # --- Helper columns: each must run on its table and give a few text labels ---------
+    if len(context.derived) > MAX_DERIVED:
+        err(f"There are {len(context.derived)} helper columns; use at most {MAX_DERIVED}.")
+    for d in context.derived:
+        label = f"Helper column '{d.table}.{d.name}'"
+        if d.table not in raw_tables:
+            err(f"{label} is on a table that does not exist.")
+            continue
+        if not d.name.replace("_", "").isalnum() or not d.name[:1].isalpha():
+            err(f"{label} should have a snake_case name of letters, digits and underscores.")
+            continue
+        if column_exists(d.table, d.name) or sum(x.name == d.name for x in context.derived) > 1:
+            err(f"{label} has the name of another column. Give it a new name.")
+            continue
+        guard = sql_guard.validate_sql(
+            f"SELECT {d.expression} AS value, COUNT(*) AS n FROM {d.table} GROUP BY 1 ORDER BY 2 DESC LIMIT 50", catalog)
+        if not guard.ok:
+            err(f"{label} SQL is not valid: {guard.error}")
+            continue
+        try:
+            values = [r[0] for r in con.execute(guard.sql).fetchall()]
+        except duckdb.Error as e:
+            err(f"{label} SQL failed to run: {str(e).splitlines()[0]}")
+            continue
+        if any(v is not None and not isinstance(v, str) for v in values):
+            err(f"{label} must give text labels people can read, e.g. 'Late' and 'On time'.")
+        elif not 2 <= len(values) <= MAX_LABELS:
+            err(f"{label} gives {len(values)} different labels; it needs 2 to {MAX_LABELS}.")
 
     # --- Metrics: each one must pass the SQL guard AND actually run ---------------
     names = [m.name for m in context.metrics]

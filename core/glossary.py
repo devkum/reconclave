@@ -25,6 +25,9 @@ TERMS = {
             "dimension: something you group by (city); status: an outcome (delivered); text: free text.",
     "date_rule": "Two dates where one can't come before the other. Example: delivered_at can't be before "
                  "order_date. The quality checks count rows that break it.",
+    "helper_column": "A label code works out from columns you already have. Example: Late or On time, from the promised "
+                     "and the actual delivery date. Raw data has the dates but not the label, so nothing could be "
+                     "split by it.",
     "quality_score": "100 x (1 - weighted bad cells / all cells). High-severity issues count fully, medium half, "
                      "low a quarter. Example: 99.8 means about 2 in 1,000 cells have a problem.",
     "rows_changed": "Rows a step removes or modifies, measured by code as if the step ran alone on the raw table. "

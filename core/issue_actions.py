@@ -42,6 +42,28 @@ ACTIONS = {
 }
 
 
+FIX = "fix"   # use the cleaning step Claude proposed for this issue: the step does the work, not an action of yours
+
+# Each check's result in words, for "Repeated ids in review_id". People remember names, not issue numbers.
+CHECK_NAMES = {
+    "nulls": "Missing values", "duplicate_rows": "Repeated rows", "duplicate_keys": "Repeated ids",
+    "negative_values": "Negative values", "outliers": "Outliers", "unusual_values": "Unusual values",
+    "future_dates": "Dates in the future", "orphan_keys": "Ids with no match", "date_order": "Dates in the wrong order",
+}
+
+
+def issue_name(issue: DQIssue) -> str:
+    """What the issue is, in words: 'Repeated ids in `review_id`', 'Repeated rows in `orders`'."""
+    kind = CHECK_NAMES.get(issue.check, issue.check.replace("_", " ").capitalize())
+    return f"{kind} in `{issue.column or issue.table}`"
+
+
+def issues_fixed(step: CleaningStep, issues: list[DQIssue]) -> str:
+    """'repeated ids in `review_id` (issue 8), missing values in `city` (issue 12)': what a step fixes."""
+    names = [(n, issue_name(issues[n - 1])) for n in step.fixes_issues if 1 <= n <= len(issues)]
+    return ", ".join(f"{name[0].lower()}{name[1:]} (issue {n})" for n, name in names)
+
+
 def actions_for(issue: DQIssue) -> list[str]:
     """Which actions make sense for this issue. Fill only applies to empty cells."""
     if issue.check == "duplicate_rows":

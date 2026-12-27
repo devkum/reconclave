@@ -28,8 +28,8 @@ import config
 
 from core import database
 from schemas.context import DatasetContext
-from tools import generic, stats_tools
-from tools.base import ToolError, ToolResult
+from tools import cause_tools, generic, stats_tools
+from tools.base import HeaderError, ToolError, ToolResult, date_used
 
 PERIOD_HELP = "'YYYY-MM' for a month, or 'YYYY-MM-DD..YYYY-MM-DD' for a date range (both days included)."
 
@@ -226,6 +226,11 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
     Tool("mix_vs_rate", "Splits the change in an average or rate (average order value, late rate) into a mix "
          "effect (the weight shifted between groups) and a rate effect (each group's own value changed). Use it "
          "whenever an average moved.", MixArgs, stats_tools.mix_vs_rate),
+    Tool("find_causes", "Searches everything in the semantic layer for what could be behind a change between two "
+         "periods: every group of every linkable dimension with the change that would have been left without it "
+         "(change_without) and how much of the change goes away (explained_pct), days with unusual volume, and how "
+         "every other metric moved compared with its usual move. Use it for every 'why did it change' question, "
+         "right after sizing the change.", CompareArgs, cause_tools.find_causes),
     Tool("expected_range", "Is one period's value outside what is normal for this metric, judged from the "
          "periods just before it? Use it to say whether a change is unusual or just normal ups and downs.",
          ExpectedArgs, stats_tools.expected_range),
@@ -269,11 +274,14 @@ def run_tool(name: str, args: dict, context: DatasetContext, db_path: Path | Non
             clean_args = tool.args_model.model_validate(args).model_dump()
             with database.get_reader(db_path) as con:
                 result = tool.function(con, context, **clean_args)
+            by = date_used(context, clean_args.get("metric") or clean_args.get("total_metric") or "")
+            if by and not result.error:   # say which date decided the month, so two results can be compared
+                result.summary["dated_by"] = by
         except ValidationError as e:
             problems = "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors())
             result = ToolResult(tool=name, args=args, error=f"Invalid arguments: {problems}")
         except ToolError as e:
-            result = ToolResult(tool=name, args=args, error=str(e))
+            result = ToolResult(tool=name, args=args, error=str(e), free_retry=isinstance(e, HeaderError))
 
     if logger:
         logger.log(

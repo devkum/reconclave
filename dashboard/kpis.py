@@ -16,7 +16,7 @@ from pathlib import Path
 
 from core import database
 from schemas.context import DatasetContext
-from tools.base import resolve_table
+from tools.base import resolve_table, table_date
 from tools.registry import run_tool
 
 MAX_CARDS = 4
@@ -45,14 +45,15 @@ def latest_complete_months(context: DatasetContext, db_path: Path | None = None)
     A month counts as complete if the data reaches its last day; otherwise the
     month before is used, so a half month is never compared with a full one.
     """
-    tables = [t for t in context.tables if t.time_column]
+    tables = [t for t in context.tables if table_date(context, t.table)]
     metric_tables = {m.table for m in context.metrics}
     tables = [t for t in tables if t.table in metric_tables] or tables
     if not tables:
         return None
     t = tables[0]
     with database.get_reader(db_path) as con:
-        last = con.execute(f'SELECT CAST(MAX("{t.time_column}") AS DATE) FROM {resolve_table(con, t.table)}').fetchone()[0]
+        where, column = table_date(context, t.table)
+        last = con.execute(f'SELECT CAST(MAX("{column}") AS DATE) FROM {resolve_table(con, where)}').fetchone()[0]
     if last is None:
         return None
     if (last + timedelta(days=1)).month == last.month:   # the data stops before the month ends

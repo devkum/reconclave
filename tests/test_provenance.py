@@ -48,14 +48,14 @@ def test_invented_number_is_an_error():
     r = result_with("Revenue rose to 1,600.", [{"value": 1600, "label": "Nov revenue", "evidence": "t1"}])
     issues = check_findings(r, RESULTS)
     assert len(issues) == 1 and issues[0].severity == "error"
-    assert "does not appear" in issues[0].problem
+    assert "is not in the result" in issues[0].problem
 
 
 def test_wrong_or_failed_evidence_is_an_error():
     r = result_with("x", [{"value": 1500, "label": "a", "evidence": "t9"},
                           {"value": 1500, "label": "b", "evidence": "t3"}])
     problems = [i.problem for i in check_findings(r, RESULTS)]
-    assert "no tool call 't9'" in problems[0]
+    assert "cites 't9', which is not one" in problems[0]
     assert "failed" in problems[1]
 
 

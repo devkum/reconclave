@@ -107,7 +107,7 @@ def test_a_correction_with_an_untraced_number_is_sent_back_then_blocked(state):
     invented = {**PUNE, "headline": "Pune lost 250.",
                 "numbers": [{"value": -250, "label": "Pune revenue change", "evidence": "t2"}]}
     review, llm = ask(state, [tool(SUBMIT, fix(invented))], [tool(SUBMIT, fix(invented))])
-    assert "does not appear in the result of t2" in llm.chat_requests[1]["messages"][-1]["content"][0]["content"]
+    assert "is not in the result of t2" in llm.chat_requests[1]["messages"][-1]["content"][0]["content"]
     assert review.status == "blocked" and "can't be accepted" in review.message
     with pytest.raises(ValueError):
         accept_correction(state, review)

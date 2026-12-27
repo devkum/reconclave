@@ -35,11 +35,11 @@ from pydantic import ValidationError
 
 import config
 from agents.analytics_agent import (
-    AgentRun, ToolCall, context_as_text, data_coverage, format_problems, inline_refs, length_issues,
+    FREE_RETRIES, AgentRun, ToolCall, context_as_text, data_coverage, format_problems, inline_refs, length_issues,
     number_feedback, number_issues, tool_definitions, writing_feedback, writing_issues,
 )
 from core.llm import LLMError, load_prompt
-from core.unique_counts import KINDS
+from core.unique_counts import CAPPED, KINDS
 from core.provenance import listed_issues, text_issues, text_numbers, trace_all
 from core.writing import style_problems
 from schemas.analysis import AnalysisResult, Finding, ProvenanceIssue
@@ -185,7 +185,7 @@ def case_as_text(run: AgentRun, finding: int, question: str, fresh: dict[str, To
     checked = [f"- {ref.value} ({ref.label}): " + (t.how if t.ok else f"PROBLEM: {t.problem}")
                for ref, t in zip(f.numbers, trace_all(f.numbers, run.results_by_id))]
     checked += [f"- PROBLEM: {i.problem}" for i in run.provenance if i.finding == finding
-                and (i.severity == "warning" or i.kind in KINDS)]
+                and (i.severity == "warning" or i.kind in CAPPED)]
     sources = [result_for_ai(cid, r) + "\nSQL: " + " ; ".join(r.sql) for cid, r in fresh.items()]
     others = [f"- {o.headline}" for n, o in enumerate(run.result.findings, start=1) if n != finding]
     return "\n\n".join([
@@ -251,6 +251,11 @@ def question_finding(run: AgentRun, finding: int, question: str, context: Datase
     return review
 
 
+def used(review: Review) -> int:
+    """Queries that count against the limit (retries that only fix a table's headers are free, as in the analysis)."""
+    return len(review.tool_calls) - min(FREE_RETRIES, sum(c.result.free_retry for c in review.tool_calls))
+
+
 def investigate(review: Review, run: AgentRun, case: str, context, llm, model, db_path, logger, say) -> None:
     """The loop: Claude runs queries until it hands in a verdict that passes the checks, or a limit is hit."""
     log = logger.log if logger else (lambda *a, **k: None)
@@ -260,7 +265,7 @@ def investigate(review: Review, run: AgentRun, case: str, context, llm, model, d
     tools = review_tools()
     fixes_left = {"format": 1, "numbers": 1, "writing": 1}   # separate chances, as in the analysis
 
-    for _ in range(config.REVIEW_MAX_QUERIES + 6):
+    for _ in range(config.REVIEW_MAX_QUERIES + 8):
         response = llm.chat(stage="question", system=system, messages=messages, tools=tools, model=model)
         messages.append({"role": "assistant", "content": response.content})
         requests = [b for b in response.content if b.type == "tool_use"]
@@ -275,7 +280,7 @@ def investigate(review: Review, run: AgentRun, case: str, context, llm, model, d
                     return
                 log("review_sent_back", review=review.number, problem=problem)
                 replies.append({"type": "tool_result", "tool_use_id": req.id, "is_error": True, "content": problem})
-            elif len(review.tool_calls) >= config.REVIEW_MAX_QUERIES:
+            elif used(review) >= config.REVIEW_MAX_QUERIES:
                 replies.append({"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                                 "content": f"No more queries. Call {SUBMIT} with what you have."})
             else:
@@ -345,9 +350,9 @@ def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str,
     else:
         review.after = result.corrected_finding
         # A total that code could not confirm is allowed, but not as "established". Everything else blocks.
-        if any(i.kind in KINDS and i.finding == review.finding for i in in_fix) and review.after.confidence == "established":
+        if any(i.kind in CAPPED and i.finding == review.finding for i in in_fix) and review.after.confidence == "established":
             review.after.confidence = "likely"
-        blocking = [i for i in in_fix if i.kind != "unconfirmed_total"]
+        blocking = [i for i in in_fix if i.kind in ("trace", "double_count")]
         review.status = "blocked" if blocking else "proposed"
         if blocking:
             what = ("a count in it includes something twice" if all(i.kind in KINDS for i in blocking)

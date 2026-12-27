@@ -45,6 +45,7 @@ from schemas.report import ChartSpec
 from tools.base import ToolResult
 
 MAX_BARS = 12  # more than this and a bar chart stops being readable
+MIN_EXPLAINED_PCT = 5   # a group that explains less of a change than this is left out of charts and tables
 
 
 def plotly_config(title: str = "chart", responsive: bool = True) -> dict:
@@ -54,7 +55,9 @@ def plotly_config(title: str = "chart", responsive: bool = True) -> dict:
     """
     name = "".join(ch if ch.isalnum() else "_" for ch in title.lower()).strip("_")[:60] or "chart"
     return {"displaylogo": False, "responsive": responsive, "displayModeBar": True,
-            "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d"],
+            # only the camera: zoom buttons add nothing here and would cover the title of a narrow chart
+            "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "zoom2d", "pan2d", "zoomIn2d",
+                                       "zoomOut2d", "resetScale2d"],
             "toImageButtonOptions": {"format": "png", "filename": name, "scale": 2}}
 
 # The palette (also used by reports/slides.py). One highlight colour only.
@@ -94,6 +97,8 @@ def default_spec(finding: int, call_id: str, result: ToolResult, question_type: 
         # dashboard/stats_tables.py); results with a shape get a chart.
         "expected_range": ("line", "period", ["value"], f"{m} compared with earlier periods"),
         "unusual_points": ("line", "period", ["value"], f"{m} per {result.args.get('grain')}, unusual points marked"),
+        "find_causes": ("bar", "group", ["explained_pct"], f"How much of the change in {words(result.args.get('metric', ''))} each group explains"),
+        "mix_vs_rate": ("bar", "segment", ["total_effect"], f"Effect of each {dim} on {words(result.args.get('metric', ''))}, {a} to {b}"),
         "pareto": ("bar", "segment", ["value"], f"{m} by {dim}, biggest first"),
         "active_users": ("line", "period", ["active"], f"Active per {result.args.get('grain', 'period')}"),
         "funnel": ("bar", "step", ["entities"], "Funnel: how many reach each step"),
@@ -144,12 +149,40 @@ def chart_rows(spec: ChartSpec, result: ToolResult) -> list[dict]:
         # a ranking reads best biggest first
         rows = sorted(rows, key=lambda r: r.get(spec.y[0]) if is_number(r.get(spec.y[0])) else float("-inf"),
                       reverse=True)
+    if spec.chart_type == "bar" and result.tool == "find_causes" and spec.y == ["explained_pct"]:
+        # only the groups that explain something, strongest first: the same ones the table shows
+        ranked = sorted(rows, key=lambda r: r["explained_pct"], reverse=True)
+        rows = [r for r in ranked if r["explained_pct"] >= MIN_EXPLAINED_PCT] or ranked[:1]
     if spec.chart_type in ("bar", "waterfall"):
         rows = rows[:MAX_BARS]
     if spec.chart_type == "line":   # a part-covered first or last period would draw a fake collapse
         partial = set(result.summary.get("partial_periods_left_out", []))
         rows = [r for r in rows if r.get(spec.x) not in partial]
     return rows
+
+
+def bar_label(row: dict, x: str, grain: str = "") -> str:
+    """What stands under a bar: 'Oct 2026', 'Pune', or '24 Nov 2017 + 2 days' for a group of unusual days."""
+    if x == "period":
+        return format_period(row.get(x), grain)
+    if x == "group" and row.get("factor") == "unusual_days":
+        days = [d.strip() for d in str(row["group"]).split(",")]
+        more = len(days) - 1
+        return format_period(days[0], "date") + (f" + {more} day{'s' if more > 1 else ''}" if more else "")
+    return str(row.get(x))
+
+
+def small_decimals(values: list, unit: str) -> int | None:
+    """
+    Decimals for plain numbers so small that the usual two would blur them together (-0.071 and -0.068 both
+    read -0.07), or None when the usual format is fine.
+    """
+    biggest = max((abs(v) for v in values if is_number(v)), default=0)
+    return 3 if not unit_is_percent(unit) and 0 < biggest < 0.1 else None
+
+
+def unit_is_percent(unit: str) -> bool:
+    return unit in ("percent", "%", "pct", "pts", "points", "share")
 
 
 def is_change(column: str) -> bool:
@@ -294,7 +327,7 @@ def build_figure(spec: ChartSpec, result: ToolResult, unit: str = "") -> go.Figu
         return None
     rows = chart_rows(spec, result)
     grain = result.args.get("grain", "")
-    x = [format_period(r.get(spec.x), grain) if spec.x == "period" else str(r.get(spec.x)) for r in rows]
+    x = [bar_label(r, spec.x, grain) for r in rows]
     dates = spec.chart_type == "line" and spec.x == "period" and grain in ("day", "week")
     label = lambda v: format_value(v, unit) if is_number(v) else ""
     change_label = lambda v: format_change(v, unit) if is_number(v) else ""
@@ -363,7 +396,9 @@ def build_figure(spec: ChartSpec, result: ToolResult, unit: str = "") -> go.Figu
             colour = [SLATE, NAVY]
         else:                                     # a ranking: the leader in navy, the rest grey
             colour = [NAVY if k == 0 else SLATE for k in range(len(y))]
-        texts = [change_label(v) if is_change(col) else label(v) for v in y]
+        places = small_decimals(y, unit)
+        texts = [(f"{v:{'+' if is_change(col) else ''}.{places}f}" if is_number(v) else "") if places
+                 else change_label(v) if is_change(col) else label(v) for v in y]
         fig.add_bar(x=x, y=y, name=series_name(col, result), marker_color=colour,
                     text=None if two else texts, textposition="outside", cliponaxis=False,
                     textfont={"color": TEXT}, customdata=texts,

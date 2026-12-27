@@ -32,6 +32,7 @@ from dashboard.tables import finding_tables, humanize, tables_html
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
 from reports.style import BASE_CSS, font_css
 from core.provenance import trace_all
+from core.export_clean import left_alone
 from core.unique_counts import KINDS
 from schemas.report import ChartSpec, ReportDraft
 
@@ -52,6 +53,16 @@ def chart_html(spec: ChartSpec, results: dict, context, first: bool) -> str:
     html = fig.to_html(full_html=False, include_plotlyjs=True if first else False,
                        default_width="100%", config=plotly_config(spec.title, responsive=True))
     return f"<div style='max-width:{width}px'>{html}</div>" if width else html
+
+
+CAUSE_WORDS = {"supported": "Supported", "ruled_out": "Ruled out", "cant_tell": "Can't tell from this data"}
+
+
+def cause_rows(run) -> list[dict]:
+    """The possible causes and what became of each, supported ones first."""
+    order = list(CAUSE_WORDS)
+    return [{"cause": c.cause, "verdict": CAUSE_WORDS[c.verdict], "reason": c.reason, "sources": ", ".join(c.evidence)}
+            for c in sorted(run.result.causes, key=lambda c: order.index(c.verdict))]
 
 
 def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: list[int],
@@ -116,7 +127,8 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
             "applied": [{"title": s.title, "table": s.table, "status": s.status, "rows_before": s.rows_before,
                          "rows_after": s.rows_after, "rows_changed": s.rows_changed} for s in applied],
             "not_applied": [{"title": s.title, "status": s.status} for s in not_applied],
-            "left_alone": [n.reason for n in state.not_fixed]},
+            "left_alone": [x.removeprefix("- ").replace("`", "") for x in left_alone(state)]},
+        causes=cause_rows(run),
         plan=[s.step for s in run.plan.steps], analyst_notes=run.plan.analyst_notes,
         tool_calls=len(run.tool_calls), cost=cost_usd, appendix=appendix,
     )

@@ -75,7 +75,7 @@ PLAN = {"question": "Why did revenue fall from 2026-10 to 2026-11?",
 def submit(messages):
     """Read the real results of t1 and t2 and cite them, like a well-behaved Claude."""
     results = [json.loads(block["content"]) for block in messages[-1]["content"] if block.get("type") == "tool_result"]
-    t1, t2 = results
+    t1, t2 = results[:2]
     worst = min(t2["rows"], key=lambda r: r["change"])
     return [tool("submit_findings", {
         "answer": "Revenue fell, mostly in one city.", "caveats": ["Synthetic data."],
@@ -107,7 +107,8 @@ def state(tmp_path_factory):
         {"title": "Pune drove November's revenue drop", "executive_summary": "Revenue fell by {n1}, led by a {n2} "
          "change in Pune.", "recommendations": ["Ask the delivery team about Pune.", "Recheck in December."]},
     ], turns=[[text("Sizing it."), tool("compare_periods", {"metric": "revenue", **OCT_NOV}),
-               tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV})], submit])
+               tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV}),
+               tool("find_causes", {"metric": "revenue", **OCT_NOV})], submit])
     try:
         s = orchestrator.start_run(raw)
         orchestrator.propose_semantics(s, llm)

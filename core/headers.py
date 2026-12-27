@@ -33,7 +33,10 @@ CODE_WORDS = {"cnt", "ct", "num", "nbr", "val", "tot", "curr", "cur", "seg", "ca
 def tidy_header(text: str) -> str:
     """A header with simple slips fixed: underscores, shorthand, months and the first letter."""
     parts = [FULL_WORDS.get(p.lower(), p) for p in str(text).replace("_", " ").split()]
-    return label(" ".join(parts), keep_case=True)
+    text = " ".join(parts)
+    if header_problems(text):   # a unit in brackets at the end is the first thing to go when space is short
+        text = re.sub(r"\s*\([^()]*\)$", "", text) or text
+    return label(text, keep_case=True)
 
 
 def header_problems(header: str) -> list[str]:

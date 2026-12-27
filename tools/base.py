@@ -33,6 +33,10 @@ class ToolError(Exception):
     """A problem with the tool's inputs. The message tells the AI (or you) how to fix it."""
 
 
+class HeaderError(ToolError):
+    """Only the wording of a table is wrong, not the query: trying again doesn't use up a tool call."""
+
+
 class ToolResult(BaseModel):
     tool: str
     args: dict[str, Any]
@@ -44,6 +48,7 @@ class ToolResult(BaseModel):
     tables_used: list[str] = []
     note: str = ""                 # warnings such as "no data for these filters"
     error: str = ""
+    free_retry: bool = False       # the error was only about a table's headers, so it costs no tool call
 
 
 # ---------------------------------------------------------------------------
@@ -111,32 +116,110 @@ def get_dimension(context: DatasetContext, name: str) -> ColumnInfo:
     raise ToolError(f"Unknown dimension '{name}'. Dimensions you can group by: {options}.")
 
 
-def time_column(context: DatasetContext, metric: MetricDef) -> str:
-    info = context.table(metric.table)
+ROW_DATE = "row_date_"   # the name of a date brought in from another table
+
+
+def join_path(context: DatasetContext, start: str, end: str) -> list[tuple[str, str, str]]:
+    """
+    How to get from one table to another over the approved relationships, as steps of
+    (column in the table so far, next table, its key column):
+      reviews -> customers = [(order_id, orders, order_id), (customer_id, customers, customer_id)]
+    Each step looks up ONE row (many orders to one customer), so nothing is ever counted twice. The
+    shortest way wins. Analogy: a VLOOKUP into a sheet that itself has a VLOOKUP into the next one.
+    """
+    paths, seen = [(start, [])], {start}
+    while paths:
+        here, path = paths.pop(0)
+        if here == end:
+            return path
+        for r in context.relationships:
+            if r.from_table == here and r.to_table not in seen:
+                seen.add(r.to_table)
+                paths.append((r.to_table, [*path, (r.from_column, r.to_table, r.to_column)]))
+    for r in context.relationships:   # the other way round, one step only: any one matching row
+        if r.from_table == end and r.to_table == start:
+            return [(r.to_column, r.from_table, r.from_column)]
+    raise ToolError(f"There is no approved join between '{start}' and '{end}', directly or through another table.")
+
+
+def lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str, list[str]]:
+    """
+    SQL for one row per key of the path's first table, with the wanted column from its last table, as
+    (join_key, value), and the tables it reads. ANY_VALUE keeps one row per key even if a key repeats.
+    """
+    _, table, key = path[0]
+    source = resolve_table(con, table)
+    if len(path) == 1:
+        return f"SELECT {q(key)} AS join_key, ANY_VALUE({q(column)}) AS value FROM {source} GROUP BY {q(key)}", [source]
+    inner, tables = lookup_sql(con, path[1:], column)
+    return (f"SELECT t.{q(key)} AS join_key, ANY_VALUE(n.value) AS value FROM {source} AS t "
+            f"LEFT JOIN ({inner}) AS n ON t.{q(path[1][0])} = n.join_key GROUP BY t.{q(key)}"), [source, *tables]
+
+
+def reachable(context: DatasetContext, start: str, end: str) -> bool:
+    try:
+        return start == end or bool(join_path(context, start, end))
+    except ToolError:
+        return False
+
+
+def table_date(context: DatasetContext, table: str) -> tuple[str, str] | None:
+    """
+    (table, column) of the date that puts this table's rows in months: the analysis's own date when the table can
+    reach it ("by purchase date"), otherwise the table's time column. None if it has neither.
+    """
+    if context.analysis_date:
+        where, column = context.analysis_date.split(".", 1)
+        if reachable(context, table, where):
+            return where, column
+    info = context.table(table)
     if info is None or not info.time_column:
+        return None
+    if "." in info.time_column:
+        where, column = info.time_column.split(".", 1)
+        return where, column
+    return table, info.time_column
+
+
+def dated_source(con, context: DatasetContext, table: str) -> tuple[str, str, list[str]]:
+    """
+    (SQL to read a table from, the name of its date column, tables read). When the date lives in another
+    table, the source is the table with that date looked up and added as one more column.
+    """
+    source, date_at = resolve_table(con, table), table_date(context, table)
+    if date_at is None:
+        raise ToolError(f"Table '{table}' has no time column.")
+    where, column = date_at
+    if where == table:
+        return source, column, [source]
+    path = join_path(context, table, where)
+    lookup, tables = lookup_sql(con, path, column)
+    return (f"(SELECT s.*, w.value AS {ROW_DATE} FROM {source} AS s LEFT JOIN ({lookup}) AS w "
+            f"ON s.{q(path[0][0])} = w.join_key)"), ROW_DATE, [source, *tables]
+
+
+def time_column(context: DatasetContext, metric: MetricDef) -> str:
+    """The name of the date column in the metric's base table (metric_base_sql adds it when it lives elsewhere)."""
+    date_at = table_date(context, metric.table)
+    if date_at is None:
         raise ToolError(f"Metric '{metric.name}' is on table '{metric.table}', which has no time column.")
-    return info.time_column
+    return date_at[1] if date_at[0] == metric.table else ROW_DATE
 
 
-def join_keys(context: DatasetContext, metric_table: str, dim_table: str) -> tuple[str, str]:
-    """(column in the metric's table, column in the dimension's table) from an approved relationship."""
-    for r in context.relationships:
-        if r.from_table == metric_table and r.to_table == dim_table:
-            return r.from_column, r.to_column
-        if r.from_table == dim_table and r.to_table == metric_table:
-            return r.to_column, r.from_column
-    raise ToolError(f"There is no approved join between '{metric_table}' and '{dim_table}'.")
+def date_used(context: DatasetContext, metric_name: str) -> str:
+    """'orders.order_purchase_timestamp': the date a metric's result was put in months by, to show beside it."""
+    metric = context.metric(metric_name)
+    date_at = table_date(context, metric.table) if metric else None
+    return ".".join(date_at) if date_at else ""
 
 
-def _attach(context: DatasetContext, con, metric: MetricDef, dim: ColumnInfo, alias: str, n: int) -> tuple[str, str, str | None]:
-    """(select expression, join SQL, extra table) that adds one dimension to the metric's rows as `alias`."""
+def _attach(context: DatasetContext, con, metric: MetricDef, dim: ColumnInfo, alias: str, n: int) -> tuple[str, str, list[str]]:
+    """(select expression, join SQL, extra tables) that adds one dimension to the metric's rows as `alias`."""
     if dim.table == metric.table:
-        return f"m.{q(dim.column)} AS {alias}", "", None
-    m_key, d_key = join_keys(context, metric.table, dim.table)
-    d_table = resolve_table(con, dim.table)
-    join = (f" LEFT JOIN (SELECT {q(d_key)} AS join_key, ANY_VALUE({q(dim.column)}) AS value "
-            f"FROM {d_table} GROUP BY {q(d_key)}) AS d{n} ON m.{q(m_key)} = d{n}.join_key")
-    return f"d{n}.value AS {alias}", join, d_table
+        return f"m.{q(dim.column)} AS {alias}", "", []
+    path = join_path(context, metric.table, dim.table)
+    lookup, tables = lookup_sql(con, path, dim.column)
+    return f"d{n}.value AS {alias}", f" LEFT JOIN ({lookup}) AS d{n} ON m.{q(path[0][0])} = d{n}.join_key", tables
 
 
 def metric_base_sql(con, context: DatasetContext, metric: MetricDef, dimension: ColumnInfo | None = None,
@@ -147,22 +230,25 @@ def metric_base_sql(con, context: DatasetContext, metric: MetricDef, dimension: 
     holding each filter's dimension, so a tool can say "Pune only".
 
     If a dimension lives in another table (category is in products, revenue
-    in orders), it is joined in through the approved relationship. The other
-    table is first reduced to one row per key (ANY_VALUE ... GROUP BY key), so
-    a duplicate key there can never double count the metric. Analogy: a VLOOKUP
-    that always returns exactly one match.
+    in orders), it is looked up through the approved relationships, through a middle
+    table if need be (reviews -> orders -> customers). Every looked-up table is first
+    reduced to one row per key, so a duplicate key there can never double count the
+    metric. Analogy: a VLOOKUP that always returns exactly one match.
     """
-    m_table = resolve_table(con, metric.table)
-    selects, joins, tables = ["m.*"], "", [m_table]
+    try:
+        source, _, tables = dated_source(con, context, metric.table)
+    except ToolError:   # no date at all: fine until a tool asks for a period
+        source = resolve_table(con, metric.table)
+        tables = [source]
+    selects, joins = ["m.*"], ""
     wanted = ([("segment", dimension)] if dimension is not None else []) + \
              [(f"f{i}", f.dimension) for i, f in enumerate(filters or [])]
     for n, (alias, dim) in enumerate(wanted):
         select, join, extra = _attach(context, con, metric, dim, alias, n)
         selects.append(select)
         joins += join
-        if extra and extra not in tables:
-            tables.append(extra)
-    return f"WITH base AS (SELECT {', '.join(selects)} FROM {m_table} AS m{joins})", tables
+        tables = [*tables, *(t for t in extra if t not in tables)]
+    return f"WITH base AS (SELECT {', '.join(selects)} FROM {source} AS m{joins})", tables
 
 
 # ---------------------------------------------------------------------------

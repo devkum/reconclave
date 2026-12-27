@@ -11,7 +11,7 @@ The semantic layer models (DatasetContext and its parts) are at the bottom.
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from schemas.quality import DateOrderRule
 
@@ -73,7 +73,10 @@ class TableInfo(BaseModel):
     grain: str = Field(description="What one row means, e.g. 'one row per order'.")
     description: str
     time_column: str | None = Field(
-        default=None, description="The main date column used to place rows in time, or null if there is none."
+        default=None, description=(
+            "The date that decides which month a row belongs to, or null if there is none. Usually a column of this "
+            "table. For a detail table (order lines, payments) that is really dated by its parent, write "
+            "table.column, e.g. 'orders.ordered_at'; a join from this table to that one must be listed.")
     )
 
 
@@ -110,6 +113,22 @@ class MetricDef(BaseModel):
     ))
 
 
+class DerivedColumn(BaseModel):
+    """
+    A helper column worked out from one table's own columns, e.g. "Late" or "On time" from a promised and an
+    actual date. The data holds the facts but not the label, so nobody can group by it until it exists.
+    Built into the clean table once you approve it.
+    """
+
+    table: str
+    name: str = Field(description="Short snake_case name, e.g. delivery_result.")
+    description: str = Field(description="One short sentence on what the groups mean.")
+    expression: str = Field(description=(
+        "A SQL expression over that table's own columns giving a few readable text labels, e.g. CASE WHEN "
+        "finished_at IS NULL THEN 'Not finished' WHEN CAST(finished_at AS DATE) > CAST(due_at AS DATE) THEN 'Late' "
+        "ELSE 'On time' END. Cover every row, empty values included."))
+
+
 class DatasetContext(BaseModel):
     """Everything later steps need to know about the meaning of the data."""
 
@@ -126,6 +145,27 @@ class DatasetContext(BaseModel):
         "Use join_column when the two dates are in different tables."
     ))
 
+    derived: list[DerivedColumn] = Field(default_factory=list, description=(
+        "At most three helper columns that would explain why results differ, worked out from existing columns. "
+        "Empty if the data offers none."))
+
+    # The date one analysis uses for every table it can reach ("by purchase date"). Set by dated_by(), never by Claude.
+    _analysis_date: str = PrivateAttr(default="")
+
+    @property
+    def analysis_date(self) -> str:
+        return self._analysis_date
+
+    def dated_by(self, column: str) -> "DatasetContext":
+        """A copy in which every tool puts rows in months by this date, written table.column ('' = each table's own)."""
+        copy = self.model_copy()
+        copy._analysis_date = column if column in self.date_columns() else ""
+        return copy
+
+    def date_columns(self) -> list[str]:
+        """Every date column, as table.column."""
+        return [f"{c.table}.{c.column}" for c in self.columns if c.role == "timestamp"]
+
     # Small helpers so other code doesn't repeat these lookups.
     def table(self, name: str) -> TableInfo | None:
         return next((t for t in self.tables if t.table == name), None)
@@ -134,7 +174,9 @@ class DatasetContext(BaseModel):
         return next((m for m in self.metrics if m.name == name), None)
 
     def columns_with_role(self, *roles: str) -> list[ColumnInfo]:
-        return [c for c in self.columns if c.role in roles]
+        helpers = [ColumnInfo(table=d.table, column=d.name, role="dimension", description=d.description)
+                   for d in self.derived if "dimension" in roles]
+        return helpers + [c for c in self.columns if c.role in roles]
 
 
 class ContextCheck(BaseModel):

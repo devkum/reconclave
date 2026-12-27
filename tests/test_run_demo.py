@@ -21,7 +21,8 @@ def test_run_demo_writes_the_report(tmp_path, monkeypatch, capsys):
         CLEANING, PLAN, {"charts": []},
         {"title": "Pune drove the drop", "executive_summary": "Revenue changed by {n1}.", "recommendations": ["Ask why."]},
     ], turns=[[text("Go."), tool("compare_periods", {"metric": "revenue", **OCT_NOV}),
-               tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV})], submit])
+               tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV}),
+               tool("find_causes", {"metric": "revenue", **OCT_NOV})], submit])
     monkeypatch.setattr(run_demo, "LLM", lambda **kw: fake)
     monkeypatch.setattr(sys, "argv", ["run_demo.py"])
     run_demo.main()

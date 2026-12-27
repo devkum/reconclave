@@ -64,11 +64,24 @@ class PlanStep(BaseModel):
     tool: str = Field(default="", description="The tool you expect to use for it, from the tool list.")
 
 
+class PossibleCause(BaseModel):
+    cause: str = Field(description="One possible reason for the change, in one short sentence a manager understands.")
+    test: str = Field(description=(
+        "How this data can confirm it or rule it out, in one short sentence. If the data can't, say what is missing."))
+
+
 class AnalysisPlan(BaseModel):
     question: str = Field(description="The question restated precisely: which metric, which periods, what is compared.")
     question_type: QuestionType = Field(default="driver", description=(
         "driver: why did something change. comparison: how do groups compare. "
         "trend: how has something moved over time. snapshot: what does something look like now."))
+    date_column: str = Field(default="", description=(
+        "The date that decides which month a row belongs to, as table.column, when the question implies one ('by "
+        "purchase date', 'orders placed in', 'shipped in') or when the metric's own date would measure something else "
+        "than the question asks. Must be a timestamp column in the business context. Empty: each table's own date."))
+    possible_causes: list[PossibleCause] = Field(default_factory=list, description=(
+        "Only for driver questions: 3 to 6 different causes that could be behind this change in this business, most "
+        "likely first, including ones you expect to rule out. Each one gets a verdict in the findings."))
     steps: list[PlanStep] = Field(description="3 to 6 steps in the order you will take them.")
     checks: list[Check] = Field(default_factory=list, description=(
         "The statistical checks this question needs, at most 3, chosen by question type (see the instructions). "
@@ -133,6 +146,17 @@ class Finding(BaseModel):
         " team whether DP03 changed its service in late October'. Empty if established."))
 
 
+class CauseVerdict(BaseModel):
+    """What became of one possible cause."""
+
+    number: int = Field(description="Its number in the plan's list of possible causes; 0 for one found along the way.")
+    cause: str = Field(description="The cause in a few words.")
+    verdict: Literal["supported", "ruled_out", "cant_tell"] = Field(description=(
+        "supported: the results point to it. ruled_out: the results speak against it. cant_tell: this data can't show it."))
+    reason: str = Field(description="Why, in one short sentence of at most 20 words, without numbers.")
+    evidence: list[str] = Field(default_factory=list, description="The ids of the tool results that show it, e.g. ['t3'].")
+
+
 class AnalysisResult(BaseModel):
     answer: str = Field(description="One or two sentences, at most 40 words in total, that answer the question directly.")
     findings: list[Finding] = Field(description="The findings, most important first.")
@@ -149,6 +173,8 @@ class AnalysisResult(BaseModel):
         "Plan steps or analyst instructions you did not get to, for example because you ran out of tool calls. "
         "Copy their wording. Leave empty if you covered everything."
     ))
+    causes: list[CauseVerdict] = Field(default_factory=list, description=(
+        "For driver questions: a verdict on every possible cause in the approved plan, plus any other cause you found."))
     other_numbers: list[NumberRef] = Field(default_factory=list, description=(
         "Every number written in answer, caveats or not_established that is not already listed in a finding, "
         "with its evidence."))
@@ -163,4 +189,5 @@ class ProvenanceIssue(BaseModel):
     problem: str
     severity: Literal["error", "warning"] = "error"
     # double_count: the same account is counted more than once. unconfirmed_total: code could not rule that out.
-    kind: Literal["trace", "double_count", "unconfirmed_total"] = "trace"
+    # parts_mismatch, mixed_dates, unexplained: the pieces of a finding don't fit together (core/consistency.py).
+    kind: Literal["trace", "double_count", "unconfirmed_total", "parts_mismatch", "mixed_dates", "unexplained"] = "trace"
