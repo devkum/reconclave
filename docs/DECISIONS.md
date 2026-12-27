@@ -486,7 +486,7 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 
 ### D55. "Why" questions: Claude suggests causes, code scans for the rest
 - **Chose:** Claude writes a list of possible causes for each question, editable at checkpoint 3, and gives each a
-  verdict: supported, ruled out or can't tell. Separately, find_causes needs no list: it recalculates the change
+  verdict (see D57). Separately, find_causes needs no list: it recalculates the change
   without each approved group, finds unusual days, and shows which other metrics moved more than they usually do.
   Groups are ranked by how much they explain beyond their size, so the biggest segment doesn't win by default.
   If the best group explains under half, code writes that in the data notes. Claude may also propose helper
@@ -495,6 +495,29 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Why:** a fixed list always misses the next case and has to be written again for every business.
 - **Limit:** it can only find causes that are in the data, and leaving a group out shows a link, not proof.
   Black Friday is Claude's knowledge; the data only shows an unusual day.
+
+### D57. A cause has to earn its verdict
+- **Chose:** Claude writes the list in its own call, after code has measured the plain facts (size, usual move,
+  unusual days, what else moved) but not which groups explain the change: a list written after seeing the answer
+  only repeats it. At most five causes, each with what the data would show if it were true and the columns its
+  test needs. Code checks those columns, moves a cause without data to "Can't be tested" and drops tests that
+  only count the same number by another date (core/causes.py). "Supported" needs a measured share of the change,
+  at least a quarter; a real but small effect is "Happened, but explains little".
+- **Considered:** judging the wording of a cause with more instructions; asking for exactly five.
+- **Why:** something can have happened and still not be the reason. A quota invites filler.
+- **Limit:** the threshold is a judgement, and explained shares of different causes overlap.
+
+### D58. Averages are ranked by their effect on the overall value
+- **Chose:** a breakdown of an average gives each group its effect on the overall value (its size and its own
+  change together). Those effects add up, so they rank the groups and make the bridge chart. A bridge of anything
+  that doesn't add up is refused.
+- **Why:** ranked by its own fall, a state with 23 reviews led the table, and a bridge of 27 such falls showed a
+  score dropping by 8 on a scale of 5.
+
+### D59. No capping of values that may be real
+- **Chose:** code replaces a "cap" suggestion with "leave" when Claude calls the values genuine or when a metric
+  adds the column up. The reviewer can still choose it.
+- **Why:** capping lowers real totals. The outlier check answers the same question without changing the data.
 
 ### D56. The cleaning page: an overview first, details on demand
 - **Chose:** a table of every issue on top, with what Claude suggests and the issues that need a decision first.

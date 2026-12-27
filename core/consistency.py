@@ -10,7 +10,8 @@ be wrong, when two correct numbers don't belong together. This file checks for t
   one date          a change by order date can't be explained with groups by review date
   what is left      if the strongest group explains only a third of a change, no finding may present
                     the reason as established
-  causes            every possible cause in the approved plan gets a verdict
+  causes            every possible cause in the approved plan gets a verdict, and "supported" needs a
+                    result that measures how much it explains (core/causes.py)
 
 A finding that fails one of the first three goes back to Claude once and can't be "established".
 
@@ -24,6 +25,7 @@ import sqlglot
 from sqlglot import exp
 
 import config
+from core.causes import measured_share, verdict_problem
 from core.provenance import is_plain_number, show
 from schemas.analysis import AnalysisPlan, AnalysisResult, Finding, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -105,6 +107,13 @@ def sql_dates(sql: str, context: DatasetContext) -> tuple[set[str], set[str]]:
 
 def date_problem(finding: Finding, results: dict[str, ToolResult], context: DatasetContext) -> str:
     own = cited(finding, results)
+    settled = context.analysis_date
+    if own and settled and all(r.tool == "run_sql" for r in own.values()):
+        used = [sql_dates(str(r.args.get("sql", "")), context) for r in own.values()]
+        if all(dates and settled.split(".")[1].lower() not in dates for _, dates in used):
+            return (f"The plan settles that rows are counted by {settled}, but this finding counts them by "
+                    f"{', '.join(sorted(set().union(*(d for _, d in used))))}. That answers another question. Drop the finding, or "
+                    "use the plan's date.")
     for tool_id, r in own.items():
         by, metric = r.summary.get("dated_by"), context.metric(str(r.args.get("metric") or ""))
         if not by or metric is None:
@@ -166,6 +175,10 @@ def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str
             problems.append(f"Possible cause {n} has no verdict: {cause.cause}")
         elif v.verdict != "cant_tell" and not any(e in results and not results[e].error for e in v.evidence):
             problems.append(f"Possible cause {n} is '{v.verdict}' without a tool result that shows it: {cause.cause}")
+    for v in result.causes:   # the ones Claude found along the way too
+        problem = verdict_problem(v, measured_share(v, plan, results))
+        if problem:
+            problems.append(f"The cause '{v.cause}' {problem}")
     return problems
 
 

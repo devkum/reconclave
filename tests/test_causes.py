@@ -12,18 +12,20 @@ from datetime import date, timedelta
 import duckdb
 import pytest
 
-from agents.analytics_agent import SUBMIT, complete_plan, run_analysis
+from agents.analytics_agent import SUBMIT, complete_plan, propose_plan, run_analysis
 from core import cleaning, database
+from core.causes import check_causes, measured_share, settle_verdicts
 from core.consistency import cause_problems, date_problem, part_problem, unexplained_note
 from core.semantic_checks import check_context
 from dashboard.charts import build_figure, chart_rows, default_spec
 from dashboard.tables import finding_tables, shown_columns
 from reports.slides import excel_format
-from schemas.analysis import AnalysisPlan, AnalysisResult, Finding
+from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, Finding, PossibleCause
 from schemas.context import DatasetContext
 from tests.fakes import FakeLLM, tool
 from tools.base import ToolError, ToolResult, join_path
 from tools.registry import run_tool
+from tools.stats_tools import own_moves
 
 BY_ORDER_DATE = "orders.ordered_at"
 OCT_NOV = {"period_a": "2026-10", "period_b": "2026-11"}
@@ -112,7 +114,7 @@ def test_the_date_you_ask_for_decides_the_month(shop):
 
 def test_a_group_two_joins_away_is_reached_without_double_counting(shop):
     assert join_path(shop[1], "reviews", "customers") == [("order_id", "orders", "order_id"), ("customer_id", "customers", "customer_id")]
-    with pytest.raises(ToolError, match="directly or through another table"):
+    with pytest.raises(ToolError, match="can match several rows"):
         join_path(shop[1], "customers", "payments")                 # one customer, many payments: not a lookup
     r = run(shop, "mix_vs_rate", dimension="customers.state", **SCORE)
     assert {x["segment"] for x in r.rows} == {"North", "South"}
@@ -192,7 +194,8 @@ def test_every_possible_cause_gets_a_verdict(shop):
                         possible_causes=[{"cause": "Late orders", "test": "Split by delivery result."}])
     complete_plan(plan, shop[1])
     assert [s.tool for s in plan.steps] == ["compare_periods", "find_causes"]
-    supported = {"number": 1, "cause": "Late orders", "verdict": "supported", "reason": "No drop without them.", "evidence": ["t1"]}
+    supported = {"number": 1, "cause": "Late orders", "verdict": "supported", "reason": "No drop without them.", "evidence": ["t1"],
+                 "group": "delivery_result = Late"}
     context = shop[1].dated_by(BY_ORDER_DATE)
     llm = FakeLLM(turns=[[tool(SUBMIT, answer())], [tool("find_causes", SCORE)], [tool(SUBMIT, answer(causes=[supported]))]])
     done = run_analysis("Why?", plan, context, llm, "fake", shop[0])
@@ -204,6 +207,76 @@ def test_every_possible_cause_gets_a_verdict(shop):
     assert len(run_analysis("Why?", plan, context, llm, "fake", shop[0]).unanswered) == 2
     unproven = AnalysisResult.model_validate(answer(causes=[{**supported, "evidence": ["t9"]}]))
     assert "without a tool result" in cause_problems(unproven, plan, done.results_by_id)[0]
+
+
+WHY = {"question": "Why did the score fall?", "steps": [{"step": "Size it", "tool": "compare_periods"}], "metric": "avg_score",
+       "date_column": BY_ORDER_DATE, **OCT_NOV}
+
+
+def cause(text="Late orders annoyed buyers.", **extra) -> dict:
+    return {"cause": text, "expect": "The drop goes away without late orders.", "test": "Leave out late orders.",
+            "columns": ["orders.delivery_result"], **extra}
+
+
+def test_claude_gets_the_facts_before_it_lists_causes(shop):
+    wrong_date = cause("Reviews are dated later.", columns=["avg_score", "reviews.written_at"])
+    llm = FakeLLM(answers=[WHY, {"causes": [wrong_date, cause()]}, {"causes": [cause()]}])
+    plan = propose_plan("Why did the score fall?", shop[1], llm, "fake", shop[0])
+    size, spike, moved = plan.facts
+    assert size.startswith("Avg score went from 4.60 in Oct 2026 to 3.40 in Nov 2026")
+    assert "24 Nov 2026 was unusual: 60 reviews" in spike and "order count" in moved
+    assert size in llm.prompts[1] and "Late" not in " ".join(plan.facts)   # the facts don't give the answer away
+    assert "is settled" in llm.prompts[1] and "not a cause" in llm.prompts[2]   # sent back once
+    assert [c.cause for c in plan.possible_causes] == ["Late orders annoyed buyers."]
+    # Without a list the plan still stands.
+    broke = FakeLLM(answers=[WHY], cost_per_call=1.0)
+    assert propose_plan("Why?", shop[1], broke, "fake", shop[0]).possible_causes == []
+
+
+def test_code_checks_the_list_of_causes(shop):
+    plan = AnalysisPlan.model_validate(WHY)
+    causes = [PossibleCause(**c) for c in [
+        cause("Drivers went on strike.", columns=["drivers.strike_day"]),
+        cause("A shift in customers.state hurt avg_score.", columns=["state"]),
+        cause("The dates moved.", columns=["reviews.written_at"]),
+        cause("Parcels took longer.", columns=["orders.arrived", "orders.promised"]),
+        *[cause(f"Reason {n}.") for n in range(6)]]]
+    kept, problems, dropped = check_causes(causes, plan, shop[1])
+    assert len(kept) == 5 and kept[0].cause == "A shift in state hurt avg score." and kept[0].columns == ["customers.state"]
+    assert kept[1].cause == "Parcels took longer."           # dates of another table are facts, not a choice of date
+    assert any("The dates moved." in d for d in dropped) and len(problems) == 1
+    alone, _, _ = check_causes(causes[:1], plan, shop[1])
+    assert not alone[0].testable and alone[0].test == "This data has no strike day."
+
+
+def test_supported_needs_a_measured_effect(shop):
+    plan = AnalysisPlan.model_validate({**WHY, "possible_causes": [cause()]})
+    results = {"t1": run(shop, "find_causes", **SCORE),
+               "t2": run(shop, "mix_vs_rate", **SCORE, dimension="orders.delivery_result"),
+               "t3": run(shop, "find_causes", **SCORE, filters={"state": "North"})}
+
+    def verdict(group, word="supported", number=0) -> CauseVerdict:
+        return CauseVerdict(number=number, cause=group or "Something", verdict=word, reason="r", evidence=["t1"], group=group)
+    share = lambda group, number=0: measured_share(verdict(group, number=number), plan, results)
+    assert share("delivery_result = Late") == share("Late", 1) == 100
+    assert share("orders.delivery_result") == 100            # the shift in mix, from mix_vs_rate
+    assert share("state = North") < 25 and share("state = West") is None and share("") is None
+    result = AnalysisResult.model_validate(answer(causes=[v.model_dump() for v in (
+        verdict("delivery_result = Late", number=1), verdict("state = North"), verdict(""),
+        verdict("delivery_result = Late", "ruled_out"))]))
+    problems = cause_problems(result, plan, results)
+    assert ["minor" in problems[0], "no result measures" in problems[1], "Look again" in problems[2]] == [True] * 3
+    settle_verdicts(result, plan, results)
+    assert [c.verdict for c in result.causes] == ["supported", "minor", "not_measured", "ruled_out"]
+    assert result.causes[0].explains_pct == 100
+
+
+def test_a_finding_by_another_date_goes_back(shop):
+    by_review = run(shop, "run_sql", title="By review month", headers={"score": "Score"}, sql=(
+        "SELECT AVG(score) AS score FROM reviews WHERE written_at >= DATE '2026-11-01'"))
+    f = finding([(by_review.rows[0]["score"], "t1")], "The drop is smaller by review date.")
+    assert "The plan settles" in date_problem(f, {"t1": by_review}, shop[1].dated_by(BY_ORDER_DATE))
+    assert date_problem(f, {"t1": by_review}, shop[1]) == ""
 
 
 def test_a_small_cause_cant_be_the_established_reason(shop):
@@ -270,3 +343,30 @@ def test_small_effects_keep_enough_decimals_on_charts():
     assert list(build_figure(default_spec(1, "t1", result), result).data[0].text) == ["-0.071", "-0.033"]
     assert excel_format([-0.0712, -0.0329], "") == "0.000" and excel_format([4.11, 3.9], "") == "0.00"
     assert excel_format([12, 40], "count") == "#,##0"
+
+
+# --- What a group really explains -----------------------------------------------------------------------------------
+
+def test_one_groups_part_is_its_mix_and_its_own_change_together(shop):
+    late = run(shop, "mix_vs_rate", dimension="orders.delivery_result", **SCORE)
+    row = next(x for x in late.rows if x["segment"] == "Late")
+    assert row["explained_pct"] == pytest.approx(100 * row["total_effect"] / late.summary["change"], abs=0.1)
+    assert "all the groups together" in late.note
+    assert own_moves([{"segment": "Late", "rate_a": 2.52, "rate_b": 2.18, "share_b_pct": 12},
+                      {"segment": "On time", "rate_a": 4.18, "rate_b": 4.15, "share_b_pct": 88}]) == ["Late: 2.52 to 2.18"]
+
+
+def test_a_tiny_group_never_leads_because_its_own_average_jumped(shop):
+    result = run(shop, "breakdown_by", dimension="customers.state", **SCORE)
+    assert result.rows[0]["segment"] == result.summary["biggest_effect_segment"] == "South"     # 5 of 8 customers
+    table = finding_tables(finding([(result.rows[0]["effect_on_total"], "t1")]), {"t1": result}, shop[1])[0]
+    assert table.header[-1] == "Effect on total" and table.rows[-1][0] == "Total"
+    assert "South moved it most" in table.driver
+
+
+def test_a_split_that_cannot_work_never_sounds_like_a_missing_approval(shop):
+    result = run_tool("breakdown_by", {"metric": "avg_score", "dimension": "payments.method", **OCT_NOV},
+                      shop[1].dated_by(BY_ORDER_DATE), shop[0])
+    assert "can match several rows" in result.error and "never advise approving" in result.error
+    scan = run(shop, "find_causes", **SCORE)
+    assert "several rows of payments" in scan.summary["not_scanned"]["payments.method"]

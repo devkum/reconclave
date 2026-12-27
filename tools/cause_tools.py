@@ -32,7 +32,7 @@ import duckdb
 
 from schemas.context import ColumnInfo, DatasetContext, MetricDef
 from tools.base import (
-    ToolError, ToolResult, get_metric, metric_base_sql, parse_filters, parse_period, pct_change,
+    ToolError, ToolResult, get_metric, linked, metric_base_sql, parse_filters, parse_period, pct_change,
     period_filter, q, reachable, run_query, table_date, time_column,
 )
 from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters
@@ -64,10 +64,10 @@ def explained(m: MetricDef, a: float, b: float, rest_a: float | None, rest_b: fl
     return rest, max(0.0, min(100.0, 100 * (1 - rest / full)))
 
 
-def scan_dimensions(context: DatasetContext, m: MetricDef) -> tuple[list[ColumnInfo], list[str]]:
-    """The dimensions worth trying, and the names of those that can't be linked to the metric's rows."""
+def scan_dimensions(context: DatasetContext, m: MetricDef) -> tuple[list[ColumnInfo], dict[str, str]]:
+    """The dimensions worth trying, and those that can't split the metric's rows, each with the reason."""
     derived = {(d.table, d.name): d.expression for d in context.derived}
-    use, unlinked = [], []
+    use, unlinked = [], {}
     for c in context.columns_with_role("dimension", "status"):
         built_from = derived.get((c.table, c.column), "") if c.table == m.table else ""
         own = c.table == m.table and (c.column.lower() in m.expression.lower())
@@ -76,7 +76,9 @@ def scan_dimensions(context: DatasetContext, m: MetricDef) -> tuple[list[ColumnI
         if reachable(context, m.table, c.table):
             use.append(c)
         else:
-            unlinked.append(f"{c.table}.{c.column}")
+            unlinked[f"{c.table}.{c.column}"] = (
+                f"one row of {m.table} can match several rows of {c.table}" if linked(context, m.table, c.table) else
+                f"no link between {m.table} and {c.table}")
     return use, unlinked
 
 
@@ -220,6 +222,25 @@ def other_metrics(con, context, main: MetricDef, period_a: str, period_b: str, f
     return sorted(out, key=lambda r: abs(r["pct_change"]) / max(r["usual_move_pct"] or 5, 1), reverse=True)
 
 
+def change_facts(con, context: DatasetContext, metric: str, period_a: str, period_b: str) -> dict:
+    """
+    The plain facts about a change, for whoever is about to think of causes: its size next to the metric's usual
+    move, unusual days, and what else moved. Not which groups explain it: a list written after seeing the answer
+    only repeats the answer.
+    """
+    m = get_metric(context, metric)
+    a, _, label_a, _, _ = _metric_value(con, context, m, period_a, [])
+    b, _, label_b, _, _ = _metric_value(con, context, m, period_b, [])
+    if a is None or b is None:
+        raise ToolError(NO_DATA)
+    spans = [parse_period(p)[:2] for p in (period_a, period_b)]
+    daily, _ = daily_rows(con, context, m, min(s for s, _ in spans), max(e for _, e in spans), [])
+    days = [d for d in unusual_days(daily) if any(s <= date.fromisoformat(d["day"]) < e for s, e in spans)][:3]
+    return {"metric": metric, "table": m.table, "period_a": label_a, "period_b": label_b, "value_a": a, "value_b": b,
+            "pct_change": pct_change(a, b), "usual_move_pct": usual_move(con, context, m, period_a, []),
+            "unusual_days": days, "other_metrics": other_metrics(con, context, m, period_a, period_b, None)}
+
+
 def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric: str, period_a: str, period_b: str,
                 filters: dict | None = None) -> ToolResult:
     """Scan every group, unusual day and other metric for what could be behind a change. See the notes at the top."""
@@ -241,7 +262,10 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
             continue
         found, ran, fits = scan_groups(con, context, m, dim, period_a, period_b, a, b, fs)
         rows, sql = rows + found, sql + ran
-        (scanned if fits else unlinked).append(f"{dim.table}.{dim.column}")
+        if fits:
+            scanned.append(f"{dim.table}.{dim.column}")
+        else:
+            unlinked[f"{dim.table}.{dim.column}"] = "too many groups"
 
     days = []
     for period in (period_a, period_b):

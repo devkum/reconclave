@@ -38,8 +38,8 @@ GOOD = [{"value": 50, "label": "revenue change %", "evidence": "t1"},
         {"value": -200, "label": "Pune change", "evidence": "t2"}]
 
 
-def test_plan_is_one_call_with_context_and_tools(tiny_db, tiny_context):
-    llm = FakeLLM(answers=[PLAN.model_dump()])
+def test_the_plan_is_built_with_context_and_tools(tiny_db, tiny_context):
+    llm = FakeLLM(answers=[PLAN.model_dump(), {"causes": []}])
     plan = propose_plan("Why did revenue change in November?", tiny_context, llm, "claude-haiku-5-5", tiny_db)
     # Code adds the scan for causes to every "why did it change" plan, right after the change is sized.
     assert [s.tool for s in plan.steps] == ["compare_periods", "find_causes", "breakdown_by"]
@@ -163,7 +163,7 @@ def test_analyst_instructions_reach_claude_and_steps_may_leave_the_tool_open(tin
 
 
 def test_claude_cannot_fill_the_analyst_box(tiny_db, tiny_context):
-    llm = FakeLLM(answers=[{**PLAN.model_dump(), "analyst_notes": "I, Claude, wrote this."}])
+    llm = FakeLLM(answers=[{**PLAN.model_dump(), "analyst_notes": "I, Claude, wrote this."}, {"causes": []}])
     plan = propose_plan("Why?", tiny_context, llm, "claude-haiku-5-5", tiny_db)
     assert plan.analyst_notes == ""
 

@@ -26,7 +26,14 @@ def click(at, label):
 
 PLAN = {"question": "How did revenue change from 2026-10 to 2026-11, and which cities drove it?",
         "steps": [{"step": "Size the change", "tool": "compare_periods"},
-                  {"step": "Split it by city", "tool": "breakdown_by"}]}
+                  {"step": "Split it by city", "tool": "breakdown_by"}],
+        "metric": "revenue", "period_a": "2026-10", "period_b": "2026-11"}
+CAUSES = {"causes": [
+    {"cause": "One city had delivery problems, so fewer orders came in.", "expect": "Without that city, the drop goes away.",
+     "test": "Compare revenue by city.", "columns": ["orders.city"]},
+    {"cause": "Prices went up and buyers left.", "expect": "Orders fall most where prices rose.", "test": "Compare prices.",
+     "columns": ["avg_order_value"]},
+    {"cause": "A competitor ran a sale.", "test": "The data has nothing on competitors.", "testable": False}]}
 COMPARE = {"metric": "revenue", "period_a": "2026-10", "period_b": "2026-11"}
 
 
@@ -39,6 +46,8 @@ def submit_from_result(messages):
         "findings": [{"headline": f"Revenue changed by {change}%.", "detail": "",
                       "numbers": [{"value": change, "label": "change %", "evidence": "t1"}],
                       "confidence": "established"}],
+        "causes": [{"number": n, "cause": "A city", "verdict": "supported", "group": "city = Pune", "evidence": ["t2"],
+                    "reason": "The drop goes away without it."} for n in (1, 2, 3)],
     })]
 
 
@@ -62,6 +71,7 @@ def app(tmp_path, monkeypatch):
         {"items": [{"issue_number": n, "explanation": "Explained."} for n in range(1, 40)]},
         CLEANING,
         PLAN,
+        CAUSES,
         CHARTS,
         REPORT,
     ], turns=AGENT_TURNS)
@@ -153,7 +163,27 @@ def test_question_plan_and_findings(app):
     assert box("Add your own instruction").value == ""  # emptied, ready for the next one
     box("Add your own instruction").input("Compare new and returning customers.")  # typed, never "added"
     at.run()
+    # Possible causes: read as a list, with what code measured first. Edit one, remove one, add one.
+    press = lambda label, n: ([b for b in at.button if b.label == label][n].click(), at.run())
+    shown = lambda words: any(words in m.value for m in at.markdown)
+    assert shown("Revenue went from") and shown("Can't be tested with this data")
+    press("Edit", 2)   # the third step (code added the scan as the second)
+    box("What this step finds out").input("Split the change by city.")
+    press("Edit", 2)   # the first cause; the step stays open with what was typed
+    box("Possible cause").input("Pune had delivery problems.")
+    at.run()
+    press("Save", 1)
+    assert shown("Pune had delivery problems.") and not shown("One city had")
+    press("Remove", 3)
+    assert not shown("Prices went up")
+    click(at, "Add a cause")
+    box("Possible cause").input("Fewer new customers signed up.")   # typed, never saved: it still counts
+    at.run()
     click(at, "Approve plan and run the analysis")
+    plan = at.session_state["state"].plan
+    assert [c.cause for c in plan.possible_causes] == [
+        "Pune had delivery problems.", "A competitor ran a sale.", "Fewer new customers signed up."]
+    assert plan.steps[2].step == "Split the change by city." and plan.steps[2].tool == "breakdown_by"
     assert at.title[0].value == "8. Findings"
     assert at.session_state["state"].plan.analyst_notes == (
         "- Also compare delivery partners.\n- Compare new and returning customers.")
@@ -163,7 +193,7 @@ def test_question_plan_and_findings(app):
     assert run.result.findings[0].numbers[0].value < 0  # the planted November drop
     assert any("Every number was traced" in s.value for s in at.success)
     # KPI cards from the semantic layer, and the chart Claude picked for finding 1
-    assert [m.label for m in at.metric][3:6] == ["revenue", "order_count", "avg_order_value"]
+    assert [m.label for m in at.metric][3:6] == ["Revenue", "Order count", "Avg order value"]
     assert at.session_state["state"].charts[1].title == "Revenue fell in November"
     assert any("Drawn by code from tool call t1" in c.value for c in at.caption)
     # A readable table per finding, with the audit trail folded away under "Show sources"

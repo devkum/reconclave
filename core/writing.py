@@ -11,6 +11,7 @@ wrote it, not a chatbot:
     came from Pune" (share of losses) or "Pune cut revenue by 9.9%" (effect on
     the total) instead
   - no "pts" shorthand, and no double negatives ("fell -6.4%")
+  - no names from the code or the data (mix_vs_rate, bed_bath_table)
   - abbreviations in capitals: MRR, never "Mrr" or "mrr" (core/naming.py)
   - none of the filler phrases that make text sound machine-written
   - short: every part of a report has a word limit (LIMITS)
@@ -37,9 +38,12 @@ SHARE_PLACEHOLDER = re.compile(r"\{n\d+\}\s+of\s+the\s+(?:net\s+|total\s+|overal
                                r"increase|rise|growth|movement)", re.IGNORECASE)
 JARGON = re.compile(r"(\{n\d+\}|\d)\s*pts\b", re.IGNORECASE)
 DOUBLE_NEGATIVE = re.compile(r"\b(fell|dropped|declined|decreased|lost|down)\s+(by\s+)?-", re.IGNORECASE)
+CODE_NAME = re.compile(r"\b[A-Za-z]{2,}(?:_[A-Za-z]{2,})+\b")   # mix_vs_rate, bed_bath_table
 FILLER = ["it is worth noting", "it's worth noting", "it is important to note", "it's important to note",
           "notably", "interestingly", "in conclusion", "delve", "overall,", "as an ai", "tool call", "tool result"]
 
+
+MAX_FINDINGS = 6
 
 # The most words each part may have. The prompts ask for a little less, so a text that is one or two
 # words over is not sent back.
@@ -99,6 +103,9 @@ def style_problems(text: str) -> list[str]:
         problems.append(f"'{m.group(0)}' is a double negative. Drop the minus sign after a word like 'fell'.")
     for word in wrong_case(text):
         problems.append(f"'{word}' is an abbreviation: write it in capitals ({word.upper()}).")
+    for name in sorted(set(CODE_NAME.findall(text))):
+        problems.append(f"'{name}' is a name from the code or the data. Write it in plain words"
+                        f" ('{name.replace('_', ' ').lower()}'), and leave out names of tools.")
     lowered = text.lower()
     for phrase in FILLER:
         if phrase in lowered:
@@ -123,6 +130,10 @@ def finding_length_problems(result) -> list[tuple[int, str]]:
     with the style problems, but not shown to the reviewer: the report shortens what is left (short()).
     """
     out = [(0, p) for p in too_long(result.answer, "answer")]
+    if len(result.findings) > MAX_FINDINGS:
+        out.append((0, f"There are {len(result.findings)} findings; the limit is {MAX_FINDINGS}. Keep the ones that change "
+                       f"what a manager would do. A cause that was ruled out or explains little belongs in `causes`, "
+                       f"and a side fact in the data notes."))
     for n, f in enumerate(result.findings, start=1):
         out += [(n, p) for text, part in ((f.headline, "headline"), (f.detail, "detail"), (f.next_check, "next check"))
                 for p in too_long(text, part)]

@@ -104,6 +104,12 @@ def words(name) -> str:
     return _phrase(name, False)
 
 
+def filter_words(text: str) -> str:
+    """'customer_state = RJ; city = Rio' -> 'customer state RJ, city Rio'."""
+    parts = [p.split(" = ", 1) for p in str(text).split("; ")]
+    return ", ".join(f"{words(p[0])} {value_text(p[1])}" if len(p) == 2 else p[0] for p in parts)
+
+
 def wrong_case(text: str) -> list[str]:
     """Abbreviations written in the wrong case in a piece of text ('Mrr', 'mrr'); English words are skipped."""
     skip = {"NA", "ID", "UI", "EU", "UK", "MOM"}   # also everyday words, or too short to judge in prose
@@ -121,6 +127,8 @@ def wrong_case(text: str) -> list[str]:
 def value_text(value) -> str:
     """A text value as people read it: 'cancelled' -> 'Cancelled'. Codes (DP03), mixed case and '(blank)' stay."""
     text = "" if value is None else str(value)
+    if re.fullmatch(r"[a-z]+(_[a-z]+)+", text):   # 'bed_bath_table' is a name with the spaces taken out
+        text = text.replace("_", " ")
     if text and text[0].isalpha() and text == text.lower() and not text.startswith("("):
         return text[0].upper() + text[1:]
     return text

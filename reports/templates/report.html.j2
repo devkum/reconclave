@@ -123,9 +123,10 @@
   <div class="section"><div class="eyebrow">Causes</div></div>
   <h2>Possible causes that were tested</h2>
   <table class="data">
-    <tr><th>Possible cause</th><th>Verdict</th><th>Why</th></tr>
-    {% for c in causes %}<tr><td>{{ c.cause }}</td><td>{{ c.verdict }}</td><td>{{ c.reason }}</td></tr>{% endfor %}
+    <tr><th>Possible cause</th><th>Verdict</th><th class="num">Explains</th><th>Why</th></tr>
+    {% for c in causes %}<tr><td>{{ c.cause }}</td><td>{{ c.verdict }}</td><td class="num">{{ c.explains }}</td><td>{{ c.reason }}</td></tr>{% endfor %}
   </table>
+  {% if causes | selectattr("explains") | list %}<p class="note">Explains: how much of the change goes away without it. Causes overlap, so the parts don't add up to 100%.</p>{% endif %}
   {% endif %}
 
   {% if recommendations %}

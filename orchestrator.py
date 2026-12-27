@@ -414,10 +414,20 @@ def analysed_periods(run) -> tuple[str, str] | None:
     return pairs.most_common(1)[0][0] if pairs else None
 
 
+def asked_metric(run) -> str:
+    """The metric the question is about: the plan's own, otherwise the one the tools were asked for most often."""
+    from collections import Counter
+    if run is None:
+        return ""
+    used = Counter(m for r in run.results_by_id.values() if (m := r.args.get("metric")))
+    return run.plan.metric or (used.most_common(1)[0][0] if used else "")
+
+
 def propose_charts(state: RunState, llm) -> None:
     """Stage 7: a checked chart per finding (one Haiku call) and the KPI cards (code only)."""
     run = state.analysis
-    state.kpis = kpi_cards(analysis_context(state), state.db_path, state.logger, periods=analysed_periods(run))
+    state.kpis = kpi_cards(analysis_context(state), state.db_path, state.logger, periods=analysed_periods(run),
+                           first=asked_metric(run))
     state.charts = {}
     if run is not None and run.result is not None:
         state.charts = viz_agent.propose_charts(run.result, run.results_by_id, llm, state.logger,

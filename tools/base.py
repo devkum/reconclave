@@ -139,7 +139,24 @@ def join_path(context: DatasetContext, start: str, end: str) -> list[tuple[str, 
     for r in context.relationships:   # the other way round, one step only: any one matching row
         if r.from_table == end and r.to_table == start:
             return [(r.to_column, r.from_table, r.from_column)]
-    raise ToolError(f"There is no approved join between '{start}' and '{end}', directly or through another table.")
+    if linked(context, start, end):
+        raise ToolError(f"One row of '{start}' can match several rows of '{end}', so its values can't be split by "
+                        f"'{end}' without counting the same row more than once. The join itself is fine and approved: "
+                        f"never advise approving it. Use a dimension of '{start}' or of a table it points to.")
+    raise ToolError(f"The data has no link between '{start}' and '{end}', directly or through another table.")
+
+
+def linked(context: DatasetContext, start: str, end: str) -> bool:
+    """True if any chain of relationships connects two tables, whichever way each one points."""
+    seen, todo = {start}, [start]
+    while todo:
+        here = todo.pop()
+        for r in context.relationships:
+            for a, b in ((r.from_table, r.to_table), (r.to_table, r.from_table)):
+                if a == here and b not in seen:
+                    seen.add(b)
+                    todo.append(b)
+    return end in seen
 
 
 def lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str, list[str]]:

@@ -5,10 +5,12 @@ The tiny database (tests/conftest.py) has known answers: revenue 1000 in
 October and 1500 in November; Pune -200, Delhi +700.
 """
 
+import pytest
 import plotly.graph_objects as go
 
 from core.formatting import compact, format_change, format_value, unit_from_label
-from dashboard.charts import MAX_BARS, build_figure, chart_rows, check_spec, default_spec, plotly_config
+from dashboard.charts import (MAX_BARS, bridge, build_figure, chart_rows, check_spec, default_spec, plotly_config,
+                              title_with_filter)
 from dashboard.tables import formatted_rows
 from dashboard.kpis import kpi_cards, latest_complete_months
 from schemas.report import ChartSpec
@@ -104,6 +106,32 @@ def test_kpi_cards(tiny_db, tiny_context):
     revenue = cards[0]
     assert (revenue.value_a, revenue.value_b, revenue.pct_change) == (1000, 1500, 50.0)
     assert revenue.sql  # every KPI carries the SQL that produced it
+
+
+def test_the_metric_you_asked_about_leads_the_kpi_cards(tiny_db, tiny_context):
+    cards = kpi_cards(tiny_context, tiny_db, periods=("2026-10", "2026-11"), first="avg_order_value")
+    assert [c.metric for c in cards] == ["avg_order_value", "revenue", "order_count"]
+
+
+def test_an_average_gets_a_bridge_of_effects_never_of_its_groups_own_changes(tiny_db, tiny_context):
+    r = run_tool("breakdown_by", {"metric": "avg_order_value", "dimension": "city", **OCT_NOV}, tiny_context, tiny_db)
+    wrong = ChartSpec(finding=1, chart_type="waterfall", source="t1", x="segment", y=["change"], title="x")
+    assert "don't add up" in check_spec(wrong, {"t1": r})
+    spec = default_spec(1, "t1", r)
+    assert spec.chart_type == "waterfall" and spec.y == ["effect_on_total"]
+    bars = bridge(spec, r)
+    assert (bars[0]["value"], bars[-1]["value"]) == (250, 300)
+    assert 250 + sum(b["value"] for b in bars[1:-1]) == pytest.approx(300, abs=0.01)
+
+
+def test_a_chart_of_part_of_the_data_says_which_part(tiny_db, tiny_context):
+    r = run_tool("trend", {"metric": "order_count", "start": "2026-10", "end": "2026-11", "grain": "month",
+                           "filters": {"city": "Pune"}}, tiny_context, tiny_db)
+    assert default_spec(1, "t1", r).title.endswith("(city Pune)")
+    r.args["filters"] = {"delivery_result": "Late"}
+    assert title_with_filter("Orders peaked in late November", r) != "Orders peaked in late November"
+    r.args["filters"] = {"city": "Pune"}
+    assert title_with_filter("Orders in Pune jumped", r) == "Orders in Pune jumped"     # already said
 
 
 def test_latest_complete_months(tiny_db, tiny_context):

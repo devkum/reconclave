@@ -95,3 +95,21 @@ def test_claude_recommends_an_action_and_code_checks_it(tiny_context):
     assert (issues[0].recommended_action, issues[0].recommended_value) == ("fill", "Unknown")
     assert issues[1].recommended_action == ""            # rejected by code: fill only applies to empty cells
     assert issues[2].recommended_action == "exclude" and issues[2].recommendation_reason == "Exact copies."
+
+
+def test_capping_is_never_suggested_for_real_values_or_reported_totals(tiny_context):
+    """Capping a column that a metric adds up would quietly lower a real total."""
+    from agents.quality_agent import explain_issues
+    from schemas.quality import DQIssue, DQReport
+    from tests.fakes import FakeLLM
+    issue = lambda table, column: DQIssue(check="unusual_values", table=table, column=column, severity="low",
+                                          rows_affected=3, pct_affected=1.0, description="far above the rest")
+    issues = [issue("orders", "amount"), issue("orders", "weight"), issue("orders", "weight")]
+    report = DQReport(issues=issues, checks_run=[], quality_score=90, score_by_table={}, total_cells=1, weighted_bad_cells=0)
+    explain_issues(report, tiny_context, FakeLLM(answers=[{"items": [
+        {"issue_number": 1, "explanation": "A few very large orders.", "recommended_action": "cap", "action_reason": "Steadier."},
+        {"issue_number": 2, "explanation": "These may be genuine heavy parcels.", "recommended_action": "cap", "action_reason": "x"},
+        {"issue_number": 3, "explanation": "Probably typing errors.", "recommended_action": "cap", "action_reason": "Keeps the rows."},
+    ]}]))
+    assert [i.recommended_action for i in issues] == ["leave", "leave", "cap"]
+    assert "change the totals" in issues[0].recommendation_reason and "real values" in issues[1].recommendation_reason

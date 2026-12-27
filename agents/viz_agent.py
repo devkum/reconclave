@@ -16,7 +16,7 @@ a chart title that states the point is what makes a chart readable in a report.
 import json
 
 from core.llm import load_prompt
-from dashboard.charts import check_spec, default_spec
+from dashboard.charts import check_spec, default_spec, title_with_filter
 from dashboard.stats_tables import cause_parts, groups_table
 from schemas.analysis import AnalysisResult
 from schemas.report import ChartPlan, ChartSpec
@@ -92,6 +92,7 @@ def propose_charts(result: AnalysisResult, results: dict[str, ToolResult], llm, 
                 charts[spec.finding] = fallback
             decisions.append({"finding": spec.finding, "used": "code default", "problem": problem})
             continue
+        spec = spec.model_copy(update={"title": title_with_filter(spec.title, results[spec.source])})
         charts[spec.finding] = spec
         decisions.append({"finding": spec.finding, "used": "claude", "spec": spec.model_dump()})
     # A finding Claude skipped gets no chart (it decided none helps); you can add one at checkpoint 4.

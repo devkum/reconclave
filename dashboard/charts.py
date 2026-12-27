@@ -35,11 +35,13 @@ Streamlit doesn't repaint them, and PLOTLY_CONFIG makes the camera icon
 download a sharp PNG named after the chart.
 """
 
+import re
+
 import plotly.graph_objects as go
 
-from core.formatting import format_change, format_period, format_value
+from core.formatting import even_decimals, format_change, format_period, format_value
 from core.headers import column_header
-from core.naming import label, words
+from core.naming import filter_words, label, value_text, words
 from schemas.context import DatasetContext
 from schemas.report import ChartSpec
 from tools.base import ToolResult
@@ -81,10 +83,11 @@ def default_spec(finding: int, call_id: str, result: ToolResult, question_type: 
     if result.error or not result.rows:
         return None
     m = humanize_name(result.args.get("metric", ""))
+    moved = "effect_on_total" if "effect_on_total" in result.columns else "change"
     dim = words(str(result.args.get("dimension", "")).split(".")[-1])
     a, b = format_period(result.args.get("period_a", "")), format_period(result.args.get("period_b", ""))
     breakdown = (("bar", "segment", ["value_b"], f"{m} by {dim}, {b}") if question_type in ("comparison", "snapshot")
-                 else ("waterfall", "segment", ["change"], f"What moved {words(result.args.get('metric', ''))} from {a} to {b}"))
+                 else ("waterfall", "segment", [moved], f"What moved {words(result.args.get('metric', ''))} from {a} to {b}"))
     choices = {
         "compare_periods": ("bar", "period", ["value"], f"{m}: {a} vs {b}"),
         "breakdown_by": breakdown,
@@ -106,7 +109,29 @@ def default_spec(finding: int, call_id: str, result: ToolResult, question_type: 
     chart_type, x, y, title = choices.get(result.tool, ("table", result.columns[0], [], result.args.get("title") or f"Result of {call_id}"))
     if not all(c in result.columns for c in [x, *y]):
         chart_type, x, y = "table", result.columns[0], []
+    if chart_type == "waterfall" and not adds_up(result, y[0]):
+        chart_type, y, title = "bar", ["value_a", "value_b"], f"{m} by {dim}, {a} and {b}"
+    title = title_with_filter(title, result)
     return ChartSpec(finding=finding, chart_type=chart_type, source=call_id, x=x, y=y, title=title)
+
+
+def adds_up(result: ToolResult, column: str) -> bool:
+    """
+    True if this column's values are parts of one change, so a bridge may stack them. A state's own fall in an
+    average score is not: stacking 27 of those "adds up" to a fall of 8 on a scale of 5.
+    """
+    if result.tool == "breakdown_by":
+        return column == "effect_on_total" or (column == "change" and result.summary.get("total_a") is not None)
+    return (result.tool, column) in {("decompose_metric", "effect_on_total"), ("mix_vs_rate", "total_effect")}
+
+
+def title_with_filter(title: str, result: ToolResult) -> str:
+    """'Order count per day' about late orders only -> 'Order count per day (delivery result: Late)'."""
+    values = [str(v) for f in (result.args.get("filters") or {}).values() for v in (f if isinstance(f, (list, tuple)) else [f])]
+    # Case counts: "late November" does not say that the chart shows only orders that were "Late".
+    if not values or all(re.search(rf"\b{re.escape(w)}\b", title) for w in map(value_text, values)):
+        return title
+    return f"{title} ({filter_words(result.summary.get('filter') or ', '.join(values))})"
 
 
 def humanize_name(name: str) -> str:
@@ -136,6 +161,8 @@ def check_spec(spec: ChartSpec, results: dict[str, ToolResult], cited: set[str] 
         return "A chart needs one or two y columns."
     if spec.chart_type in ("waterfall", "line") and len(spec.y) != 1:
         return f"A {spec.chart_type} chart takes exactly one y column."
+    if spec.chart_type == "waterfall" and not adds_up(result, spec.y[0]):
+        return f"The values of '{spec.y[0]}' in {spec.source} don't add up to one change, so a bridge would mislead."
     for col in spec.y:
         if not any(is_number(r.get(col)) for r in result.rows):
             return f"Column '{col}' of {spec.source} has no numbers to draw."
@@ -161,10 +188,15 @@ def chart_rows(spec: ChartSpec, result: ToolResult) -> list[dict]:
     return rows
 
 
+MONTH = re.compile(r"^\d{4}-\d{2}$")
+
+
 def bar_label(row: dict, x: str, grain: str = "") -> str:
     """What stands under a bar: 'Oct 2026', 'Pune', or '24 Nov 2017 + 2 days' for a group of unusual days."""
     if x == "period":
         return format_period(row.get(x), grain)
+    if MONTH.match(str(row.get(x))):
+        return format_period(str(row.get(x)))
     if x == "group" and row.get("factor") == "unusual_days":
         days = [d.strip() for d in str(row["group"]).split(",")]
         more = len(days) - 1
@@ -212,13 +244,15 @@ def bridge(spec: ChartSpec, result: ToolResult) -> list[dict]:
 
       decompose_metric:  Oct total -> volume effect -> value effect -> Nov total
       breakdown_by:      Oct total -> 5 biggest movers -> Other -> Nov total
-                         (or, without totals, each segment's change then the net change)
+                         (an average uses each segment's effect on the overall value)
 
     The biggest step is flagged key=True: it gets the highlight colour.
     """
     rows = result.rows
     col = spec.y[0]
-    start, end = result.summary.get("total_a"), result.summary.get("total_b")
+    s = result.summary
+    start, end = next(((s.get(a), s.get(b)) for a, b in (("total_a", "total_b"), ("overall_a", "overall_b"),
+                                                         ("value_a", "value_b")) if is_number(s.get(a))), (None, None))
     steps = [(str(r.get(spec.x)), r.get(col) or 0) for r in rows]
     if result.tool == "decompose_metric":
         count, total = result.args.get("count_metric", ""), result.args.get("total_metric", "")
@@ -226,8 +260,12 @@ def bridge(spec: ChartSpec, result: ToolResult) -> list[dict]:
         names = [f"Volume<br>(number of {noun}s)", f"Value<br>({words(total)} per {noun})"]
         steps = [(names[i] if i < 2 else label, v) for i, (label, v) in enumerate(steps)]
     elif len(steps) > BRIDGE_DRIVERS + 1:
-        rest = steps[BRIDGE_DRIVERS:]
-        steps = steps[:BRIDGE_DRIVERS] + [(f"Other ({len(rest)})", sum(v for _, v in rest))]
+        shown = steps[:BRIDGE_DRIVERS]
+        left = max(result.row_count, len(steps)) - BRIDGE_DRIVERS
+        # From the totals, not from the rows: a long result keeps only its first rows.
+        rest = (end - start - sum(v for _, v in shown) if is_number(start) and is_number(end)
+                else sum(v for _, v in steps[BRIDGE_DRIVERS:]))
+        steps = [*shown, (f"Other ({left})", rest)]
     bars = []
     if is_number(start) and is_number(end):
         level = start
@@ -251,6 +289,15 @@ def bridge(spec: ChartSpec, result: ToolResult) -> list[dict]:
     for b in bars:
         b["key"] = b is key
     return bars
+
+
+def bridge_texts(bars: list[dict], unit: str) -> list[str]:
+    """The value over each bar. Steps far smaller than the totals (-0.071 of 4.11) get an extra decimal."""
+    places = small_decimals([b["value"] for b in bars if b["kind"] == "step"], unit)
+    values = [b["value"] for b in bars if b["kind"] == "total"]
+    totals = iter(even_decimals(values, [format_value(v, unit) for v in values]))
+    return [next(totals) if b["kind"] == "total" else
+            f"{b['value']:+.{places}f}" if places else format_change(b["value"], unit) for b in bars]
 
 
 def bridge_range(bars: list[dict]) -> tuple[float, float] | None:
@@ -359,7 +406,7 @@ def build_figure(spec: ChartSpec, result: ToolResult, unit: str = "") -> go.Figu
     if spec.chart_type == "waterfall":
         bars = bridge(spec, result)
         colours = [NAVY if b["kind"] == "total" else ACCENT if b["key"] else SLATE for b in bars]
-        texts = [label(b["value"]) if b["kind"] == "total" else change_label(b["value"]) for b in bars]
+        texts = bridge_texts(bars, unit)
         fig = go.Figure(go.Bar(
             x=[b["label"] for b in bars], y=[b["top"] - b["base"] for b in bars], base=[b["base"] for b in bars],
             marker_color=colours, text=texts, textposition="outside", cliponaxis=False,

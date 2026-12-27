@@ -21,8 +21,9 @@ from html import escape
 
 from core.headers import column_header
 from core.provenance import places
-from core.naming import is_abbreviation, label, learn, value_text, words
-from core.formatting import format_change, format_period, format_pts, format_value
+from core.naming import filter_words, is_abbreviation, label, learn, value_text, words
+from core.formatting import even_decimals, format_change, format_period, format_pts, format_value
+from dashboard.charts import MONTH, small_decimals
 from schemas.context import DatasetContext
 from tools.base import ToolResult, pct_change
 from tools.generic import parts_of_total
@@ -264,7 +265,14 @@ def breakdown_driver(r: ToolResult, context) -> str:
     dim = words(r.args["dimension"].split(".")[-1])
     if s.get("top_contribution_pts") is None:   # not additive (an average): name the biggest mover only
         top = r.rows[0]
-        return f"{scope(r)}{words(r.args['metric']) if scope(r) else metric} moved most in {top['segment']} ({format_change(top['pct_change'], 'percent')})."
+        if s.get("biggest_effect_segment") is None:
+            return (f"{scope(r)}{words(r.args['metric']) if scope(r) else metric} moved most in "
+                    f"{value_text(top['segment'])} ({format_change(top['pct_change'], 'percent')}).")
+        effect = effect_text(s["biggest_effect"], r, unit)
+        before, after = overall_texts(r, unit)
+        lead = f"{metric} went from {before} to {after}."
+        return ((scope(r) + lower_first(lead) if scope(r) else lead)
+                + f" {value_text(top['segment'])} moved it most ({effect}).")
     total = s.get("total_pct_change")
     lead = f"{metric} {moved(total)}"
     if s.get("total_change"):
@@ -317,11 +325,67 @@ def other_label(n: int, dim: str) -> str:
     return f"Other ({n} {plural(dim) if n != 1 else words(dim)})"
 
 
+def overall_texts(r: ToolResult, unit: str) -> list[str]:
+    """The overall average before and after, with the same number of decimals ('4.11', '3.90')."""
+    values = [r.summary.get("overall_a"), r.summary.get("overall_b")]
+    return even_decimals(values, [format_value(v, unit) for v in values])
+
+
+def effect_text(value: float | None, r: ToolResult, unit: str) -> str:
+    """A segment's effect on an average, with one more decimal when all of them are small (-0.071, not -0.07)."""
+    if value is None:
+        return ""
+    places = small_decimals([row.get("effect_on_total") for row in r.rows], unit)
+    return f"{value:+.{places}f}" if places else format_change(value, unit)
+
+
+def average_table(cid: str, r: ToolResult, context) -> SummaryTable:
+    """
+    An average per segment, ranked by what each segment did to the overall value:
+      State   Oct 2017   Nov 2017   Change   Rows Nov   Effect on total
+      RJ      3.93       3.47       -0.46    1,012      -0.071
+    The Total row closes the table: the effects add up to the change of the average.
+    """
+    unit, s = metric_unit(r, context), r.summary
+    a, b = period_labels(r.args["period_a"], r.args["period_b"])
+    dim = humanize(r.args["dimension"].split(".")[-1])
+    ranked = "effect_on_total" in r.columns
+    shown = r.rows[:BREAKDOWN_ROWS - 1] if r.row_count > BREAKDOWN_ROWS else r.rows
+    noun = label(words(context.metric(r.args["metric"]).table)) if context and context.metric(r.args["metric"]) else "Rows"
+    rows = [[value_text(x["segment"]), format_value(x["value_a"], unit), format_value(x["value_b"], unit),
+             format_change(x["change"], unit), format_value(x["rows_b"] or 0, "count"),
+             *([effect_text(x["effect_on_total"], r, unit)] if ranked else [])] for x in shown]
+    for col, key in ((1, "a"), (2, "b")):   # 4.11 and 3.90, not 4.11 and 3.9
+        for row, text in zip(rows, even_decimals([x[f"value_{key}"] for x in shown], [row[col] for row in rows])):
+            row[col] = text
+    before, after = overall_texts(r, unit)
+    left = r.row_count - len(shown)
+    if ranked and s.get("total_change") is not None:
+        if left > 0:
+            rest = s["total_change"] - sum(x["effect_on_total"] for x in shown)
+            rows.append([other_label(left, dim), "", "", "", "", effect_text(rest, r, unit)])
+        rows.append(["Total", before, after,
+                     format_change(s["total_change"], unit), "", effect_text(s["total_change"], r, unit)])
+    note = ("Effect on total = what each one did to the overall value, through its size and its own change. The effects "
+            "add up to the total change." if ranked else "")
+    return SummaryTable(title=breakdown_title(r), header=[dim, a, b, "Change", f"{noun} {b}", *(["Effect on total"] if ranked else [])],
+                        rows=rows, numeric=[False] + [True] * (5 if ranked else 4), driver=breakdown_driver(r, context),
+                        note=note, sources=[cid])
+
+
+def breakdown_title(r: ToolResult) -> str:
+    """'Revenue by city (region North)'."""
+    title = f"{humanize(r.args['metric'])} by {words(r.args['dimension'].split('.')[-1])}"
+    return title + (f" ({filter_words(r.summary['filter'])})" if r.summary.get("filter") else "")
+
+
 def breakdown_table(cid: str, r: ToolResult, context) -> SummaryTable:
     """
     Segment | Oct 2026 | Nov 2026 | Change | % change | Effect on total, biggest movers first.
     When segments are left out, an "Other (n cities)" row keeps the rows adding up to the Total.
     """
+    if "contribution_pts" not in r.columns:
+        return average_table(cid, r, context)
     unit = metric_unit(r, context)
     a, b = period_labels(r.args["period_a"], r.args["period_b"])
     dim = humanize(r.args["dimension"].split(".")[-1])
@@ -352,8 +416,7 @@ def breakdown_table(cid: str, r: ToolResult, context) -> SummaryTable:
     if effect:
         note = ("Effect on total = each segment's change as a % of the starting total, so the rows add up to the "
                 "total % change.")
-    title = f"{humanize(r.args['metric'])} by {words(r.args['dimension'].split('.')[-1])}" + (f" ({r.summary['filter']})" if r.summary.get("filter") else "")
-    return SummaryTable(title=title, header=header, rows=rows, numeric=[False] + [True] * (len(header) - 1),
+    return SummaryTable(title=breakdown_title(r), header=header, rows=rows, numeric=[False] + [True] * (len(header) - 1),
                         driver=breakdown_driver(r, context), note=note, sources=[cid])
 
 
@@ -493,7 +556,7 @@ def pivot_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
     for key in ordered:
         va, vb = cells[key].get(a), cells[key].get(b)
         change = None if va is None or vb is None else vb - va
-        out.append([value_text(key), format_value(va, unit), format_value(vb, unit), format_change(change, unit),
+        out.append([period_text(key, "month"), format_value(va, unit), format_value(vb, unit), format_change(change, unit),
                     format_change(pct_change(va, vb), "percent")])
     if unit == "count":
         ta = sum(cells[k].get(a) or 0 for k in cells)
@@ -501,7 +564,7 @@ def pivot_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
         out.append(["Total", format_value(ta, unit), format_value(tb, unit), format_change(tb - ta, unit),
                     format_change(pct_change(ta, tb), "percent")])
     grain = "week" if "week" in period.lower() else "month" if "month" in period.lower() else "date"
-    header = [column_header(r, category)] + [format_period(x[:10], grain) if ISO_DATE.match(x) else value_text(x) for x in (a, b)] \
+    header = [column_header(r, category)] + [period_text(x, grain) for x in (a, b)] \
         + ["Change", "% change"]
     title = r.args.get("title") or f"{column_header(r, measure)} by {words(category)}"
     return SummaryTable(title=title, header=header, rows=out, numeric=[False, True, True, True, True],
@@ -509,6 +572,14 @@ def pivot_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
 
 
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]00:00(:00)?)?$")
+
+
+def period_text(value, grain: str = "date") -> str:
+    """A date or a month from a query as people write it ('2017-10' -> 'Oct 2017'); any other text as value_text() has it."""
+    text = str(value)
+    if ISO_DATE.match(text):
+        return format_period(text[:10], grain)
+    return format_period(text) if MONTH.match(text) else value_text(value)
 
 
 def one_row_table(cid: str, r: ToolResult, context) -> SummaryTable | None:
@@ -566,16 +637,6 @@ def shown_rows(r: ToolResult, cited: list[dict]) -> list[dict]:
     return first + [row for row in r.rows[LIST_ROWS:] if any(row is c for c in cited)]
 
 
-def even_decimals(values: list, texts: list[str], signed: bool = False) -> list[str]:
-    """The same number of decimals down a column of small numbers: 4, 3.89 and -0.02 read as 4.00, 3.89 and -0.02."""
-    numbers = [v for v in values if is_number(v)]
-    if not numbers or all(float(v).is_integer() for v in numbers) or any(abs(v) >= 1000 for v in numbers) or any(
-            t and not re.fullmatch(r"[+-]?[\d,]*\.?\d*", t) for v, t in zip(values, texts) if is_number(v)):
-        return texts
-    digits = 3 if max(abs(v) for v in numbers) < 0.1 else 2
-    return [f"{v:{'+' if signed and v else ''}.{digits}f}" if is_number(v) else t for v, t in zip(values, texts)]
-
-
 def list_table(cid: str, r: ToolResult, context, finding=None) -> SummaryTable:
     """Any other result: its first rows with numbers formatted (trend, top_n, run_sql, ...)."""
     if r.tool == "trend":
@@ -622,7 +683,8 @@ def list_table(cid: str, r: ToolResult, context, finding=None) -> SummaryTable:
             for row, text in zip(formatted, even_decimals([x.get(k) for x in shown],
                                                           [str(row.get(k, "")) for row in formatted], signed)):
                 row[k] = text
-    rows = [[value_text(row.get(k, "")) for k in keys] for row in formatted]
+    rows = [[format_period(str(row[k])) if MONTH.match(str(row.get(k, ""))) else value_text(row.get(k, "")) for k in keys]
+            for row in formatted]
     numeric = [any(isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool) for x in shown) for k in keys]
     note = f"Showing {len(shown)} of {r.row_count} rows." if r.row_count > len(shown) else ""
     if len(rows_in) < len(r.rows):

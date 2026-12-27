@@ -12,6 +12,7 @@ Formatting only rounds for display. The exact number is kept in the tool
 result and the log; the report shows which tool call each number came from.
 """
 
+import re
 from datetime import date, timedelta
 
 
@@ -135,3 +136,14 @@ def tidy_numbers(text: str) -> str:
 
     text = re.sub(r"(?<![\w.,\-/:])\d{4,}(?![\w,\-/:]|\.\d)", commas, text or "")
     return re.sub(r"(?<![\w.])(\d+\.\d{2,})(?=\s?%)", lambda m: f"{float(m.group(1)):.1f}", text)
+
+
+def even_decimals(values: list, texts: list[str], signed: bool = False) -> list[str]:
+    """The same number of decimals down a column of small numbers: 4, 3.89 and -0.02 read as 4.00, 3.89 and -0.02."""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    numbers = [v for v in values if number(v)]
+    if not numbers or all(float(v).is_integer() for v in numbers) or any(abs(v) >= 1000 for v in numbers) or any(
+            t and not re.fullmatch(r"[+-]?[\d,]*\.?\d*", t) for v, t in zip(values, texts) if number(v)):
+        return texts
+    digits = 3 if max(abs(v) for v in numbers) < 0.1 else 2
+    return [f"{v:{'+' if signed and v else ''}.{digits}f}" if number(v) else t for v, t in zip(values, texts)]

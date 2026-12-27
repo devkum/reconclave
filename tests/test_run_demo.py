@@ -18,7 +18,7 @@ def test_run_demo_writes_the_report(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
     fake = FakeLLM([
         ECOMMERCE_CONTEXT, {"items": [{"issue_number": n, "explanation": "Explained."} for n in range(1, 40)]},
-        CLEANING, PLAN, {"charts": []},
+        CLEANING, PLAN, {"causes": []}, {"charts": []},
         {"title": "Pune drove the drop", "executive_summary": "Revenue changed by {n1}.", "recommendations": ["Ask why."]},
     ], turns=[[text("Go."), tool("compare_periods", {"metric": "revenue", **OCT_NOV}),
                tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV}),

@@ -65,11 +65,13 @@ def test_breakdown_joins_dimension_from_another_table(tiny_db, tiny_context):
     assert by_cat == {"Toys": (400, 550), "Books": (600, 950)}
 
 
-def test_non_additive_metric_has_no_shares(tiny_db, tiny_context):
+def test_non_additive_metric_ranks_by_effect_on_the_total(tiny_db, tiny_context):
     r = run("breakdown_by", tiny_context, tiny_db, metric="avg_order_value", dimension="city",
             period_a="2026-10", period_b="2026-11")
-    assert all(row["contribution_pts"] is None for row in r.rows)
-    assert "not additive" in r.note
+    assert "contribution_pts" not in r.columns and "don't add up" in r.note      # an average has no shares
+    effects = [row["effect_on_total"] for row in r.rows]
+    assert effects == sorted(effects, key=abs, reverse=True)
+    assert sum(effects) == pytest.approx(r.summary["total_change"], abs=0.001) == 50    # 250 -> 300
 
 
 def test_decompose_effects_add_up_to_total_change(tiny_db, tiny_context):
