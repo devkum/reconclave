@@ -116,7 +116,7 @@ def run_sql(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, t
             f"words, e.g. COUNT(*) AS orders, and label periods with real dates ('Before 1 Nov 2026'), not A/B.")
     shown, problems = clean_headers(columns, headers or {})
     if len(title.split()) > TITLE_WORDS:
-        problems.append(f"the title has {len(title.split())} words, use at most {LIMITS['title']}")
+        problems.append(f"the title has {len(title.split())} words, use at most {TITLE_WORDS}")
     if problems:
         raise ToolError(
             "The query is fine, but its table isn't ready for a report. " + "; ".join(problems) + ". Run it again "
