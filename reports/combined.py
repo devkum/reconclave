@@ -22,6 +22,7 @@ from pathlib import Path
 
 from agents.analytics_agent import AgentRun, ToolCall
 from agents.report_agent import fill
+from core.unique_counts import KINDS
 from core.writing import LIMITS, short
 from schemas.analysis import CALCULATED, AnalysisResult, ProvenanceIssue
 from schemas.report import ReportDraft
@@ -58,7 +59,7 @@ def combine(analyses: list, picks: list[tuple[int, int]]):
         if spec is not None:
             charts[new_n] = spec.model_copy(update={"finding": new_n, "source": prefix + spec.source})
         provenance += [p.model_copy(update={"finding": new_n}) for p in saved.analysis.provenance
-                       if p.finding == f_no and p.severity == "error"]
+                       if p.finding == f_no and (p.severity == "error" or p.kind in KINDS)]
     for a_no in used:
         prefix = f"a{a_no}."
         for c in by_number[a_no].analysis.tool_calls:

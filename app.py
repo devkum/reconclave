@@ -1110,18 +1110,19 @@ def show_chart(spec, results, key: str) -> None:
 
 def sources_table(numbers, issues) -> None:
     """Every listed number, how code obtained it (the arithmetic, where there is any) and its source."""
-    problems = {str(i.value) for i in issues}
+    problems = {str(i.value): "counted twice" if i.kind == "double_count" else
+                "unconfirmed" if i.kind == "unconfirmed_total" else "no" for i in issues}
     traces = trace_all(numbers, ss.state.analysis.results_by_id)
     st.dataframe(pd.DataFrame([{
         "number": format_value(r.value, unit_from_label(r.label)), "what": r.label,
         "how it was obtained": t.how or t.problem, "from tool call": ", ".join(r.sources),
-        "traced": "no" if str(r.value) in problems else "yes",
+        "traced": problems.get(str(r.value), "yes"),
     } for r, t in zip(numbers, traces)]), hide_index=True, width="stretch")
 
 
 def show_issues(issues) -> None:
     """Problems code found, for the reviewer: errors one by one, untraced numbers together in one line."""
-    untraced = [i for i in issues if i.severity == "warning" and i.value != ""]
+    untraced = [i for i in issues if i.severity == "warning" and i.value != "" and i.kind == "trace"]
     for i in issues:
         if i not in untraced:
             (st.error if i.severity == "error" else st.warning)(i.problem)

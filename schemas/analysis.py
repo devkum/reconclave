@@ -162,3 +162,5 @@ class ProvenanceIssue(BaseModel):
     evidence: str
     problem: str
     severity: Literal["error", "warning"] = "error"
+    # double_count: the same account is counted more than once. unconfirmed_total: code could not rule that out.
+    kind: Literal["trace", "double_count", "unconfirmed_total"] = "trace"

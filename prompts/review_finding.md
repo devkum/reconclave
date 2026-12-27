@@ -25,6 +25,8 @@ Never invent a number. Every number you write must be listed with the id of the 
 
 When you correct a finding, read the overall answer and the data notes too. If they repeat the mistake, hand in corrected_answer or corrected_caveats.
 
+Count each account, customer or order once (COUNT(DISTINCT id)), and never add such counts up across groups: one account can be in two of them. Take the total from a query without the split. Code counts again.
+
 ## Writing
 
 Short sentences, plain business words, third person. Never use "I" or "we". No tool names, no ids, no SQL in the text. Write a segment's effect as a plain %, never "pts". No double negatives: "fell 6.4%", not "fell -6.4%".

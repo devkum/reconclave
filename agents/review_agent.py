@@ -36,10 +36,11 @@ from pydantic import ValidationError
 import config
 from agents.analytics_agent import (
     AgentRun, ToolCall, context_as_text, data_coverage, format_problems, inline_refs, length_issues,
-    number_feedback, tool_definitions, writing_feedback, writing_issues,
+    number_feedback, number_issues, tool_definitions, writing_feedback, writing_issues,
 )
 from core.llm import LLMError, load_prompt
-from core.provenance import check_findings, listed_issues, text_issues, text_numbers, trace_all
+from core.unique_counts import KINDS
+from core.provenance import listed_issues, text_issues, text_numbers, trace_all
 from core.writing import style_problems
 from schemas.analysis import AnalysisResult, Finding, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -144,10 +145,11 @@ def apply_correction(result: AnalysisResult, finding: int, review: ReviewResult)
     return new
 
 
-def new_issues(run: AgentRun, finding: int, review: ReviewResult, results: dict[str, ToolResult]) -> list[ProvenanceIssue]:
+def new_issues(run: AgentRun, finding: int, review: ReviewResult, results: dict[str, ToolResult],
+               context: DatasetContext, db_path: Path | None) -> list[ProvenanceIssue]:
     """Number problems the correction would bring in: any in the finding itself, and new ones in the answer or notes."""
-    known = {(i.finding, str(i.value), i.problem) for i in check_findings(run.result, results)}
-    return [i for i in check_findings(apply_correction(run.result, finding, review), results)
+    known = {(i.finding, str(i.value), i.problem) for i in number_issues(run.result, results, context, db_path)}
+    return [i for i in number_issues(apply_correction(run.result, finding, review), results, context, db_path)
             if i.finding == finding or (i.finding, str(i.value), i.problem) not in known]
 
 
@@ -182,7 +184,8 @@ def case_as_text(run: AgentRun, finding: int, question: str, fresh: dict[str, To
     f = run.result.findings[finding - 1]
     checked = [f"- {ref.value} ({ref.label}): " + (t.how if t.ok else f"PROBLEM: {t.problem}")
                for ref, t in zip(f.numbers, trace_all(f.numbers, run.results_by_id))]
-    checked += [f"- PROBLEM: {i.problem}" for i in run.provenance if i.finding == finding and i.severity == "warning"]
+    checked += [f"- PROBLEM: {i.problem}" for i in run.provenance if i.finding == finding
+                and (i.severity == "warning" or i.kind in KINDS)]
     sources = [result_for_ai(cid, r) + "\nSQL: " + " ; ".join(r.sql) for cid, r in fresh.items()]
     others = [f"- {o.headline}" for n, o in enumerate(run.result.findings, start=1) if n != finding]
     return "\n\n".join([
@@ -267,7 +270,7 @@ def investigate(review: Review, run: AgentRun, case: str, context, llm, model, d
         replies = []
         for req in requests:
             if req.name == SUBMIT:
-                problem = check_review(req.input, review, run, fixes_left)
+                problem = check_review(req.input, review, run, fixes_left, context, db_path)
                 if not problem:
                     return
                 log("review_sent_back", review=review.number, problem=problem)
@@ -288,7 +291,8 @@ def investigate(review: Review, run: AgentRun, case: str, context, llm, model, d
     review.status, review.message = "stopped", "Claude did not reach a verdict within its limit. The finding is unchanged."
 
 
-def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str, int]) -> str:
+def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str, int], context: DatasetContext,
+                 db_path: Path | None) -> str:
     """
     Check a submitted verdict. Returns the problems to send back to Claude, or '' when the review
     is finished (its status is then set). Number problems still there after the fix chance block
@@ -311,7 +315,7 @@ def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str,
                                            "other_numbers": []})
     results = {**run.results_by_id, **{c.call_id: c.result for c in review.tool_calls}}
     in_words = explanation_issues(result, review.before, review.question, results)
-    in_fix = new_issues(run, review.finding, result, results) if result.verdict == "wrong" else []
+    in_fix = new_issues(run, review.finding, result, results, context, db_path) if result.verdict == "wrong" else []
     style = [ProvenanceIssue(finding=0, value="", evidence="", problem=f"Writing: {p}", severity="warning")
              for p in style_problems(result.explanation)]
     if result.verdict == "wrong":
@@ -340,8 +344,13 @@ def check_review(raw: dict, review: Review, run: AgentRun, fixes_left: dict[str,
         review.status = "answered"
     else:
         review.after = result.corrected_finding
-        review.status = "blocked" if in_fix else "proposed"
-        if in_fix:
-            review.message = ("Claude proposed a correction, but code could not trace every number in it, so it can't be "
-                              "accepted. The finding is unchanged.")
+        # A total that code could not confirm is allowed, but not as "established". Everything else blocks.
+        if any(i.kind in KINDS and i.finding == review.finding for i in in_fix) and review.after.confidence == "established":
+            review.after.confidence = "likely"
+        blocking = [i for i in in_fix if i.kind != "unconfirmed_total"]
+        review.status = "blocked" if blocking else "proposed"
+        if blocking:
+            what = ("a count in it includes something twice" if all(i.kind in KINDS for i in blocking)
+                    else "code could not trace every number in it")
+            review.message = f"Claude proposed a correction, but {what}, so it can't be accepted. The finding is unchanged."
     return ""

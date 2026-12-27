@@ -46,7 +46,7 @@ from agents.semantic_agent import propose_context
 from agents.transform_agent import propose_cleaning
 from core import cleaning, database, dq_checks, ingestion
 from core.logger import RunLogger
-from core.provenance import check_findings
+from core.unique_counts import limit_confidence
 from core.semantic_checks import check_context
 from dashboard.kpis import KPI, kpi_cards
 from schemas.analysis import AnalysisPlan
@@ -357,7 +357,9 @@ def accept_correction(state: RunState, review: review_agent.Review) -> bool:
     run.result = review_agent.apply_correction(run.result, review.finding, review.result)
     run.tool_calls += review.tool_calls      # the new queries become part of the analysis's evidence
     run.cap += len(review.tool_calls)        # and don't use up its own allowance
-    run.provenance = check_findings(run.result, run.results_by_id) + analytics_agent.writing_issues(run.result)
+    issues = analytics_agent.number_issues(run.result, run.results_by_id, state.context, state.db_path)
+    limit_confidence(run.result, issues)
+    run.provenance = issues + analytics_agent.writing_issues(run.result)
     run.message = analytics_agent.check_message(run.provenance)
     review.status = "accepted"
     for other in run.reviews:                # written against the findings as they were: ask again
