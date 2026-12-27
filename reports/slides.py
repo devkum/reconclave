@@ -691,9 +691,9 @@ def section_label(slide, text: str, left, top, width, colour: RGBColor = ACCENT_
     return box
 
 
-def subheading(slide, text: str, left, top, width, colour: RGBColor = NAVY):
+def subheading(slide, text: str, left, top, width, colour: RGBColor = NAVY, height=Inches(0.35)):
     """A heading over a table or a block ("Where the losses came from"), in the title font."""
-    return add_text(slide, text, left, top, width, Inches(0.35), size=SIZE_BODY + 1, bold=True, color=colour,
+    return add_text(slide, text, left, top, width, height, size=SIZE_BODY + 1, bold=True, color=colour,
                     space_after=0, head=True)
 
 
@@ -861,9 +861,13 @@ def finding_slide(deck: Deck, state, n: int, spec: ChartSpec | None) -> None:
         drawn = add_chart(slide, spec, results[spec.source], state.context, MARGIN, top, bottom - top - Inches(0.35))
         note = drawn[1] if drawn else ""
     elif tables:
-        room = bottom - top - Inches(0.35)
+        # The table's own title says what the rows are, so the headers can stay short.
+        title_h = max(Inches(0.35), text_height(tables[0].title, SIZE_BODY + 1, LEFT_W, char_w=0.55))
+        subheading(slide, tables[0].title, MARGIN, top, LEFT_W, height=title_h)
+        table_top = top + title_h + Inches(0.1)
+        room = bottom - table_top - Inches(0.35)
         size, parts = fit_table(tables[0], LEFT_W, room)
-        add_table(slide, parts[0], MARGIN, top, LEFT_W, size=size)
+        add_table(slide, parts[0], MARGIN, table_top, LEFT_W, size=size)
         note = tables[0].note if len(parts) == 1 else f"Continued on the next slide ({len(parts)} parts)."
         continuations = parts[1:]
     if note:

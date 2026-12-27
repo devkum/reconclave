@@ -44,6 +44,19 @@ class RunSqlArgs(BaseModel):
                                  "('Before 1 Nov 2026', 'From 1 Nov 2026'), never A/B.")
     title: str = Field(description="What the result shows, as a table title a manager understands, e.g. "
                                    "'Pune orders by status, before and after 1 Nov 2026'.")
+    headers: dict[str, str] = Field(default_factory=dict, description=(
+        "The header to print for each output column, for a report a manager reads: {column name: header}. At most "
+        "5 words, no shorthand, months in capitals. Say what all columns share in the title, not in every header: "
+        "with the title 'Accounts that paid in October but not in November', use 'No invoice', not "
+        "'Accounts with no nov invoice'."))
+    line_label: str = Field(default="", description=(
+        "Only for a query that returns one row. It is printed as one line per column; this heads the column of "
+        "line names, e.g. 'November invoice'."))
+    value_label: str = Field(default="", description=(
+        "Only for a query that returns one row: heads the column of numbers, e.g. 'Accounts'."))
+    total_column: str = Field(default="", description=(
+        "Only for a query that returns one row: the column that is the total, if the others are the parts it splits "
+        "into. The table then shows each part's share."))
 
 
 FILTER_HELP = ("Optional. Only count rows where a dimension has these values, e.g. {\"city\": \"Pune\"} or "

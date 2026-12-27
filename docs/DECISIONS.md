@@ -460,6 +460,16 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Limit:** it relies on the number's label and the id columns in the semantic layer, and it can't tell that a
   query selected the wrong accounts.
 
+### D52. Headers are written for people, not taken from the query
+- **Chose:** Claude gives each column of its own query a short header, separate from the column name. Code fixes
+  small slips (months, "amt"), and sends back headers over 5 words, code words and duplicates (core/headers.py).
+  A one-row result is printed as one line per number, under the table's title. Share and Total appear only when
+  code finds that the parts add up to the total; parts that are zero are left out of that table.
+- **Considered:** only tidying column names; asking for better names in the prompt.
+- **Why:** a real slide had the headers "Accounts paid oct not paid nov" and "With no nov invoice" over one wide
+  row. A good column name says everything; a good header says only what the title doesn't.
+- **Limit:** code checks the form of a header, not whether it describes the column correctly.
+
 
 ## Cost controls
 

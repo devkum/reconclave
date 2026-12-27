@@ -5,6 +5,7 @@ core/naming.py: turning column and metric names into words people read. No AI he
   label("avg_order_value")  -> "Avg order value"
   label("partner_id")       -> "Partner ID"
   words("net_mrr")          -> "net MRR"      (for the middle of a sentence)
+  label("paid_in_nov")      -> "Paid in Nov"
 
 Abbreviations stay in capitals wherever a name appears: tables, chart titles,
 KPI cards, the report and the deck. Two sources say what counts as one:
@@ -31,6 +32,9 @@ COMMON = {
     "EMEA", "APAC", "LATAM", "NA", "UK", "UAE", "EU", "ID", "URL", "GST", "VAT", "USD", "EUR", "INR", "GBP",
 }
 SPECIAL = {"SAAS": "SaaS", "YOY": "YoY", "MOM": "MoM", "QOQ": "QoQ"}
+MONTHS = {"jan", "january", "feb", "february", "apr", "april", "jun", "june", "jul", "july", "aug", "august", "sep",
+          "sept", "september", "oct", "october", "nov", "november", "dec", "december"}
+MONTHS_OR_WORDS = {"mar", "march", "may"}   # also everyday words: a month only at the end or beside a year or month
 _learned: set[str] = set()
 
 
@@ -65,16 +69,39 @@ def _word(word: str, first: bool) -> str:
     return word.capitalize() if first else word.lower()
 
 
-def label(name) -> str:
-    """A name as a heading or table label: first word capitalised, abbreviations in capitals."""
+def is_month(parts: list[str], i: int) -> bool:
+    """Is the word at place i a month name? 'nov' always is; 'may' only in 'orders may' or 'may 2026'."""
+    word = parts[i].lower()
+    if word not in MONTHS_OR_WORDS:
+        return word in MONTHS
+    beside = [p.lower() for p in parts[max(0, i - 1):i] + parts[i + 1:i + 2]]
+    return i == len(parts) - 1 or any(p in MONTHS or p[:4].isdigit() for p in beside)
+
+
+def _phrase(name, capital: bool, keep_case: bool = False) -> str:
     parts = str(name).replace("_", " ").split()
-    return " ".join(_word(p, i == 0) for i, p in enumerate(parts))
+    out = []
+    for i, p in enumerate(parts):
+        if is_month(parts, i):
+            out.append(p.capitalize())
+        elif keep_case and p[:1].isupper() and i and not is_abbreviation(p):
+            out.append(p)
+        else:
+            out.append(_word(p, capital and i == 0))
+    return " ".join(out)
+
+
+def label(name, keep_case: bool = False) -> str:
+    """
+    A name as a heading or table label: first word capitalised, months too, abbreviations in capitals.
+    keep_case leaves other capitals alone, for text a person or Claude wrote ("Paid in Pune").
+    """
+    return _phrase(name, True, keep_case)
 
 
 def words(name) -> str:
     """A name inside a sentence: lower case, abbreviations still in capitals ('net MRR', 'avg order value')."""
-    parts = str(name).replace("_", " ").split()
-    return " ".join(_word(p, False) for p in parts)
+    return _phrase(name, False)
 
 
 def wrong_case(text: str) -> list[str]:
