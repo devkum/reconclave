@@ -47,6 +47,7 @@ import config
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
 from core.provenance import check_findings
+from core.unique_counts import KINDS, limit_confidence, unique_count_issues
 from core.writing import finding_length_problems, finding_problems
 from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -382,7 +383,7 @@ def agent_loop(run: AgentRun, context: DatasetContext, llm, db_path, logger, on_
         refused = False
         for req in requests:
             if req.name == SUBMIT:
-                reply = handle_submit(req, run, fixes_left, log)
+                reply = handle_submit(req, run, fixes_left, log, context, db_path)
                 if run.stopped:
                     break  # accepted (or given up on): the loop ends
                 replies.append(reply)
@@ -446,6 +447,12 @@ def writing_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
             for n, p in finding_problems(result)]
 
 
+def number_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext,
+                  db_path: Path | None) -> list[ProvenanceIssue]:
+    """Every number problem: numbers that don't trace, and counts that may count something twice."""
+    return check_findings(result, results) + unique_count_issues(result, results, context, db_path)
+
+
 def length_issues(result: AnalysisResult) -> list[ProvenanceIssue]:
     """Texts over their word limit, in the same shape. Only used to ask Claude for a shorter version."""
     return [ProvenanceIssue(finding=n, value="", evidence="", problem=p, severity="warning")
@@ -456,8 +463,13 @@ def check_message(issues: list[ProvenanceIssue]) -> str:
     """One line on how the number check went."""
     if not issues:
         return "Every number was traced to a tool result."
-    errors = sum(1 for i in issues if i.severity == "error")
-    return f"{errors} number(s) could not be traced and {len(issues) - errors} warning(s); they are flagged below."
+    totals = sum(1 for i in issues if i.kind in KINDS)
+    errors = sum(1 for i in issues if i.severity == "error" and i.kind not in KINDS)
+    counted = f"{totals} count(s) may include something twice; see the finding below."
+    if totals == len(issues):
+        return counted
+    message = f"{errors} number(s) could not be traced and {len(issues) - errors - totals} warning(s); they are flagged below."
+    return f"{message} {counted}" if totals else message
 
 
 def number_feedback(issues: list[ProvenanceIssue]) -> str:
@@ -468,7 +480,11 @@ def number_feedback(issues: list[ProvenanceIssue]) -> str:
             "calculation, list it with its calculation and inputs. Numbers in the answer or the data notes go in "
             "other_numbers. The hints are guesses by code: check them. If the number is wrong, correct it. If it "
             "is not a measurement (a time window, for example), write it in words. If you need a number no result "
-            "contains, call a tool that returns it.\n")
+            "contains, call a tool that returns it.\n"
+            + ("A count of things can't be added up across groups that overlap. Run one query over all the groups "
+               "with COUNT(DISTINCT id) and no split, and use that total; if a group count is of rows, say what the "
+               "rows are (invoices, not accounts). If you have no tool calls left, leave the total out and say that "
+               "the groups may overlap.\n" if any(i.kind in KINDS for i in issues) else ""))
 
 
 def writing_feedback(issues: list[ProvenanceIssue]) -> str:
@@ -476,7 +492,8 @@ def writing_feedback(issues: list[ProvenanceIssue]) -> str:
     return "The writing breaks the house style:\n" + listed + "\nRewrite those parts.\n"
 
 
-def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log) -> dict:
+def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: DatasetContext,
+                  db_path: Path | None) -> dict:
     """
     Check a submit_findings call. If the findings are accepted (with any
     remaining problems flagged for the reviewer), run.stopped is set and the
@@ -495,7 +512,7 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log) -> dict:
         run.stopped, run.message = "error", f"Findings were not in the required format: {problems}"
         return {}
 
-    issues = check_findings(result, run.results_by_id)
+    issues = number_issues(result, run.results_by_id, context, db_path)
     writing = writing_issues(result)
     too_long = length_issues(result)
     if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0):
@@ -511,6 +528,9 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log) -> dict:
         run.draft = (result, issues + writing)
         return {"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                 "content": content + "Then call submit_findings again."}
+    lowered = limit_confidence(result, issues)
+    if lowered:
+        log("confidence_lowered", findings=lowered, reason="a total may count something twice")
     issues += writing
 
     run.result, run.provenance, run.draft = result, issues, None

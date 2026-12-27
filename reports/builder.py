@@ -32,6 +32,7 @@ from dashboard.tables import finding_tables, humanize, tables_html
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
 from reports.style import BASE_CSS, font_css
 from core.provenance import trace_all
+from core.unique_counts import KINDS
 from schemas.report import ChartSpec, ReportDraft
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -60,7 +61,8 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
     learn(state.context)
     run = state.analysis
     results = run.results_by_id
-    failed = {(i.finding, str(i.value)) for i in run.provenance if i.severity == "error"}
+    failed = {(i.finding, str(i.value)): "may count something twice" if i.kind in KINDS else "not traced"
+              for i in run.provenance if i.severity == "error" or i.kind in KINDS}
 
     findings, first_chart = [], True
     story = getattr(run, "story", None) or {}   # combined story mode: {finding: (role label, link sentence)}
@@ -80,7 +82,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
             "tables": [tables_html(finding_tables(f, results, state.context))],
             "confidence_key": f.confidence, "chart": html, "chart_source": spec.source if spec else "",
             "numbers": [{"display": format_value(r.value, unit_from_label(r.label)), "label": r.label,
-                         "evidence": r.evidence, "traced": (n, str(r.value)) not in failed,
+                         "evidence": r.evidence, "problem": failed.get((n, str(r.value)), ""),
                          "sources": ", ".join(r.sources), "how": t.how} for r, t in zip(f.numbers, traces)],
         })
 

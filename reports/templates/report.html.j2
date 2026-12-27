@@ -109,7 +109,7 @@
         {% for n in f.numbers %}
         <tr><td class="num">{{ n.display }}</td><td>{{ n.label }}</td>
             <td>{{ n.how }}</td>
-            <td>{{ n.sources }}{% if not n.traced %} <span class="untraced">not traced</span>{% endif %}</td></tr>
+            <td>{{ n.sources }}{% if n.problem %} <span class="untraced">{{ n.problem }}</span>{% endif %}</td></tr>
         {% endfor %}
       </table>
       {% endif %}

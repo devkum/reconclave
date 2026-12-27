@@ -447,6 +447,19 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Why:** "3 to 5 sentences" was being followed with sentences of 40 words, so real summaries reached 144
   words. Whole sentences are kept, and never cut at "but", so a caveat is not turned into a claim.
 
+### D51. Count again before trusting a total
+- **Chose:** when a number adds up counts of accounts, customers, orders and so on, or calls a row count
+  "accounts", code asks the data for the number of different ids behind it (core/unique_counts.py). For
+  Claude's own SQL it reruns the query for the same groups without the split; for the metric tools it
+  recalculates the metric over all the groups at once. A difference, or a total that can't be recounted, goes
+  back to Claude once. What is left is shown, and the finding can't be "established".
+- **Considered:** only telling Claude the rule (done as well); a stronger model; blocking every added-up count.
+- **Why:** a real run said 202 accounts, "established", because 197 + 3 + 2 was correct arithmetic. Two
+  accounts had both a paid invoice and a refund row, so there were 200. The number check proves the source and
+  the sum, not that the groups can be added.
+- **Limit:** it relies on the number's label and the id columns in the semantic layer, and it can't tell that a
+  query selected the wrong accounts.
+
 
 ## Cost controls
 

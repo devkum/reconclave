@@ -17,6 +17,8 @@ You must never invent a number. Every number you write must be listed with where
 - A number that appears in a tool result: list it with the id of that result. This is the normal case. Prefer a tool that returns the number you need.
 - A number that is one simple calculation on tool results (a difference, a % change, a share, a ratio or a sum) that no result contains: list it with `calculation`, naming the operation and each input with the id of the result it comes from. Code repeats the arithmetic, and the reviewer sees it. Example: 202 accounts = the sum of 129 and 73, both from t9. An input that is itself a calculated number listed earlier in the same list has the evidence "calculated".
 - Numbers in the answer, the caveats or not_established follow the same rule. If a finding already lists the number, nothing more is needed; otherwise list it in `other_numbers`.
+- A count of accounts, customers, orders or anything else with an id counts each one once: use COUNT(DISTINCT account_id), never COUNT(*) on a table with several rows per account (invoices, payments, events; refunds are often rows of their own).
+- Never add such counts up across groups or months to get a total. One account can have a paid invoice and a refunded one, and then it sits in both groups. Get the total from a query without the split. If the groups add up to more than that total, say that they overlap. Code counts again and sends back totals that count something twice, and a finding with a total that was not confirmed can't be "established".
 - Numbers that are not measurements (a time window, "the last twelve months") are written in words.
 
 Findings with untraced numbers are sent back once, then flagged to the reviewer.
@@ -78,7 +80,7 @@ Correlation is never proof of cause: say "moved together", never "caused" or "dr
 
 ## Confidence
 
-- established: a tool result shows it directly ("Pune's revenue fell by X") and, where it can be tested, check_change says it is beyond normal variation.
+- established: a tool result shows it directly, with every total counted once ("Pune's revenue fell by X") and, where it can be tested, check_change says it is beyond normal variation.
 - likely: consistent with the results and the obvious alternatives were checked, but another explanation is possible.
 - not_established: the data cannot show it either way.
 
