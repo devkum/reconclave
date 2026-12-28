@@ -33,9 +33,9 @@ import duckdb
 from schemas.context import ColumnInfo, DatasetContext, MetricDef
 from tools.base import (
     SEVERAL, ToolError, ToolResult, get_metric, linked, metric_base_sql, parse_filters, parse_period, pct_change,
-    period_filter, q, run_query, table_date, time_column,
+    period_filter, q, resolve_table, run_query, table_date, time_column,
 )
-from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters
+from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, share_of_all
 
 MAX_GROUPS = 200        # a dimension with more values than this is an id in disguise
 MAX_SHARE = 0.80        # leaving out nearly everything says nothing about the group
@@ -46,6 +46,8 @@ SHOWN_GROUPS = 10
 MAIN_CAUSE_PCT = 50     # below this, no single group explains most of the change
 SPIKE_RATIO = 1.8       # a day needs at least this many times its usual volume (or as little as 1 / this)
 MIN_DAYS = 21           # daily volume is only judged when there are enough days with data
+MIN_STRETCH = 3         # unusual days in a row before another date of the record is worth a mention
+MAX_STRETCHES = 3
 USUAL_MONTHS = 6        # months of history behind a metric's usual move
 
 
@@ -186,6 +188,77 @@ def spike_group(con, context, m, days: list[dict], period_a, period_b, a, b, fil
             "beyond_size_pct": round(max(0.0, found[1] - max(share("a"), share("b"))), 1)}, sql
 
 
+def other_dates(con, context, m, start: date, end: date) -> list[dict]:
+    """
+    Stretches of days with far more or fewer rows than usual on the OTHER dates of the same record: when orders were
+    delivered, or were due, while the analysis counts them by purchase date. An event hits what is under way at that
+    moment: a strike in late May delays orders placed in mid-May, and by purchase date nothing looks odd in late May.
+    Looks one period further, because what was started in the last period ends after it.
+    """
+    used = table_date(context, m.table)
+    # Never past the last new record: once nothing new comes in, every later date runs dry, and that is no event.
+    _, rows, _ = run_query(con, f"SELECT CAST(MAX({q(used[1])}) AS DATE) AS day FROM {resolve_table(con, used[0])}")
+    newest = date.fromisoformat(str(rows[0]["day"])[:10])
+    last, found = min(end + (end - start) / 2, newest + timedelta(days=1)), []
+    for c in context.columns_with_role("timestamp"):
+        if c.table not in (used[0], m.table) or (c.table, c.column) == used:
+            continue
+        day = f"TRY_CAST({q(c.column)} AS DATE)"
+        try:
+            _, rows, _ = run_query(con, f"SELECT {day} AS day, COUNT(*) AS n FROM {resolve_table(con, c.table)} "
+                                        f"WHERE {day} >= DATE '{start}' AND {day} < DATE '{last}' GROUP BY 1 ORDER BY 1")
+        except (ToolError, duckdb.Error):
+            continue   # this column doesn't hold dates after all
+        daily = {date.fromisoformat(str(r["day"])[:10]): r["n"] for r in rows if r["day"]}
+        if not daily:
+            continue
+        for n in range((max(daily) - min(daily)).days):   # a day on which nothing happened has no row at all
+            daily.setdefault(min(daily) + timedelta(days=n), 0)
+        for run in stretches(unusual_days(daily)):
+            days = [run[0] + timedelta(days=n) for n in range((run[1] - run[0]).days + 1)]
+            typical = sum(median([x for d, x in daily.items() if d.weekday() == day.weekday() and d != day]) for day in days)
+            found.append({"date_column": f"{c.table}.{c.column}", "from": days[0].isoformat(), "to": days[-1].isoformat(),
+                          "rows": sum(daily[d] for d in days), "typical": round(typical)})
+    return sorted(found, key=lambda r: abs(r["rows"] - r["typical"]), reverse=True)[:MAX_STRETCHES]
+
+
+def under_way(con, context, m, event: dict, period_a: str, period_b: str, a, b, filters) -> dict:
+    """
+    How much of a count had started before the event and finished in or after it, in the later period: 398 of the 443 late
+    orders were placed before the strike and delivered after it began. The earlier period is cut at the same day, because
+    whatever takes long always straddles a date; only a clear difference between the two says something.
+    """
+    where, column = event["date_column"].split(".", 1)
+    if where != m.table or not adds_up(m) or table_date(context, m.table)[0] != m.table:
+        return {}
+    (start_a, end_a, _), (start_b, end_b, _) = parse_period(period_a), parse_period(period_b)
+    began = date.fromisoformat(event["from"])
+    if not start_b < began < end_b:
+        return {}
+    t, out = time_column(context, m), {}
+    base, _ = metric_base_sql(con, context, m, filters=filters)
+    for side, start, end, total in (("a", start_a, end_a, a), ("b", start_b, end_b, b)):
+        cut = min(start + (began - start_b), end)
+        _, rows, _ = run_query(con, f"{base} SELECT {m.expression} AS value FROM base WHERE {period_filter(m, t, start, end, filters)} "
+                                    f"AND CAST({q(t)} AS DATE) < DATE '{cut}' AND TRY_CAST({q(column)} AS DATE) >= DATE '{cut}'")
+        value = (rows[0]["value"] if rows else None) or 0
+        out |= {f"started_before_ended_after_{side}": value, f"share_of_period_{side}_pct": round(100 * value / total, 1) if total else None}
+    return out
+
+
+def stretches(days: list[dict]) -> list[tuple[date, date]]:
+    """Unusual days close together and all on the same side (all quiet or all busy), as (first day, last day)."""
+    out = []
+    for d in sorted(days, key=lambda d: d["day"]):
+        day, busy = date.fromisoformat(d["day"]), d["times_typical"] > 1
+        if out and out[-1][2] == busy and (day - out[-1][1]).days <= 3:
+            out[-1][1] = day
+            out[-1][3] += 1
+        else:
+            out.append([day, day, busy, 1])
+    return [(first, last) for first, last, _, n in out if n >= MIN_STRETCH]
+
+
 def usual_move(con, context, m, period_a: str, filters) -> float | None:
     """The metric's typical month-to-month move in the months before, in %. None for other periods or a short history."""
     if len(period_a) != 7:
@@ -240,7 +313,8 @@ def change_facts(con, context: DatasetContext, metric: str, period_a: str, perio
     days = [d for d in unusual_days(daily) if any(s <= date.fromisoformat(d["day"]) < e for s, e in spans)][:3]
     return {"metric": metric, "table": m.table, "period_a": label_a, "period_b": label_b, "value_a": a, "value_b": b,
             "pct_change": pct_change(a, b), "usual_move_pct": usual_move(con, context, m, period_a, []),
-            "unusual_days": days, "other_metrics": other_metrics(con, context, m, period_a, period_b, None)}
+            "unusual_days": days, "other_metrics": other_metrics(con, context, m, period_a, period_b, None),
+            "other_dates": other_dates(con, context, m, min(s for s, _ in spans), max(e for _, e in spans))}
 
 
 def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric: str, period_a: str, period_b: str,
@@ -291,6 +365,13 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
                "change_without_is": "% change" if adds_up(m) else "change in the metric's own unit",
                "top_explained_pct": top, "groupings_scanned": len(scanned), "best_group_per_split": best,
                "other_metrics": other_metrics(con, context, m, period_a, period_b, filters), "unusual_days": spikes}
+    events = other_dates(con, context, m, min(s for s, _ in days), max(e for _, e in days))
+    if events:
+        for event in events:
+            event.update(under_way(con, context, m, event, period_a, period_b, a, b, fs))
+        summary["unusual_on_other_dates"] = events
+    if fs and adds_up(m):
+        summary.update(share_of_all(con, context, m, period_a, period_b, a, b))
     if unlinked:
         summary["not_scanned"] = unlinked
     _with_filters(args, summary, fs)
@@ -300,4 +381,6 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
     return ToolResult(
         tool="find_causes", args=args, summary=summary, columns=list(rows[0]) if rows else [], rows=rows[:SHOWN_GROUPS],
         row_count=min(len(rows), SHOWN_GROUPS), sql=sql, tables_used=tables,
-        note=verdict + " Explained parts overlap, so never add them up. An unusual day is not a cause by itself.")
+        note=verdict + " Explained parts overlap, so never add them up. An unusual day is not a cause by itself."
+             + (" unusual_on_other_dates shows when something else happened to these records: follow it up, it may be the cause."
+                if events else ""))

@@ -56,6 +56,11 @@ def fact_lines(facts: dict, context: DatasetContext) -> list[str]:
     for d in facts["unusual_days"]:
         lines.append(f"{format_period(d['day'], 'date')} was unusual: {d['rows']:,} {words(facts['table'])} instead of "
                      f"about {d['typical']:,.0f} on that weekday.")
+    for e in facts.get("other_dates", []):
+        few = "few" if e["rows"] < e["typical"] else "many"
+        lines.append(f"Counted by {words(e['date_column'].split('.')[-1])}, {format_period(e['from'], 'date')} to "
+                     f"{format_period(e['to'], 'date')} had unusually {few} {words(e['date_column'].split('.')[0])}: {e['rows']:,} "
+                     f"instead of about {e['typical']:,}.")
     moved, calm = [], []
     for m in facts["other_metrics"][:MANY_FACTS]:
         usual = m["usual_move_pct"]
@@ -299,7 +304,24 @@ def fair_verdict(verdict: str, share: float | None, by_size: bool = False) -> st
     return "minor" if share < FAIR_SHARE_PCT else verdict
 
 
-def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
+def untested_dates(v: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult], context: DatasetContext | None) -> list[str]:
+    """
+    The dates a cause's test needs that none of its evidence looked at, when it is ruled out. A strike that began on 21 May
+    can't be ruled out by orders placed after 21 May: it hit the orders already on the road, and only their delivery dates
+    show that. One of the planned dates is enough.
+    """
+    cause = cause_of(v, plan)
+    if context is None or cause is None or v.verdict != "ruled_out" or v.explains_pct is not None:
+        return []
+    dates = {f"{c.table}.{c.column}" for c in context.columns_with_role("timestamp")}
+    needed = [c for c in cause.columns if c in dates and c != context.analysis_date
+              and c.split(".")[-1] != getattr(context.table(c.split(".")[0]), "time_column", None)]
+    looked = " ".join(sql for e in v.evidence if e in results and not results[e].error for sql in results[e].sql).lower()
+    return [] if any(c.split(".")[-1].lower() in looked for c in needed) else needed
+
+
+def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult],
+                    context: DatasetContext | None = None) -> list[str]:
     """
     Look up what each cause explains, and correct verdicts the results don't allow. Causes this data can't test get
     their verdict from code. Returns what was changed, for the log.
@@ -310,6 +332,8 @@ def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[st
         v.only_its_size = only_its_size(v, plan, results, share)
         v.measured_on = measured_on(v, plan, results) if share is not None else ""
         new = fair_verdict(v.verdict, share, v.only_its_size)
+        if new == "ruled_out" and untested_dates(v, plan, results, context):
+            new = "not_measured"
         if new in ("not_measured", "cant_tell"):   # no percentage beside "effect not measured"
             v.explains_pct, v.only_its_size, v.measured_on = None, False, ""
         if new != v.verdict:

@@ -5,6 +5,8 @@ The tiny database (tests/conftest.py) has known answers: revenue 1000 in
 October and 1500 in November; Pune -200, Delhi +700.
 """
 
+from types import SimpleNamespace
+
 import pytest
 import plotly.graph_objects as go
 
@@ -13,6 +15,7 @@ from dashboard.charts import (MAX_BARS, bridge, build_figure, chart_rows, check_
                               title_with_filter)
 from dashboard.tables import formatted_rows
 from dashboard.kpis import kpi_cards, latest_complete_months
+from orchestrator import asked_part
 from schemas.report import ChartSpec
 from tools.base import ToolResult
 from tools.registry import run_tool
@@ -111,6 +114,22 @@ def test_kpi_cards(tiny_db, tiny_context):
 def test_the_metric_you_asked_about_leads_the_kpi_cards(tiny_db, tiny_context):
     cards = kpi_cards(tiny_context, tiny_db, periods=("2026-10", "2026-11"), first="avg_order_value")
     assert [c.metric for c in cards] == ["avg_order_value", "revenue", "order_count"]
+
+
+def test_a_question_about_a_part_leads_with_that_part_and_its_share(tiny_db, tiny_context):
+    calls = {f"t{n}": run_tool("compare_periods", {"metric": "revenue", **OCT_NOV, **more}, tiny_context, tiny_db)
+             for n, more in enumerate(({"filters": {"city": "Pune"}}, {"filters": {"city": "Pune"}}, {}))}
+    run = SimpleNamespace(results_by_id=calls, plan=SimpleNamespace(metric="revenue"))
+    only = asked_part(run)
+    assert only == {"city": "Pune"}
+    part, share, *rest = kpi_cards(tiny_context, tiny_db, periods=("2026-10", "2026-11"), first="revenue", only=only)
+    s = calls["t0"].summary
+    assert (part.value_a, part.value_b) == (s["value_a"], s["value_b"]) and "Pune" in part.metric
+    assert share.value_a == pytest.approx(100 * s["value_a"] / 1000) and share.metric.startswith("share of")
+    assert rest[0].metric == "revenue" and len(rest) == 2
+    split = run_tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV, "filters": {"city": "Pune"}}, tiny_context, tiny_db)
+    assert split.rows[0]["share_of_segment_a_pct"] == 100
+    assert asked_part(SimpleNamespace(results_by_id={"t2": calls["t2"], "t0": calls["t0"]}, plan=run.plan)) is None
 
 
 def test_an_average_gets_a_bridge_of_effects_never_of_its_groups_own_changes(tiny_db, tiny_context):

@@ -87,9 +87,24 @@ def known_things(context: DatasetContext) -> dict[str, str]:
     return {k: v for k, v in found.items() if len(k.split()) > 1}
 
 
+DETAIL = r"(?:details?|data|information|info|records)"
+LACKS = re.compile(rf"\b(?:lacks?|(?:has|have|holds|contains) no|does not (?:have|hold|contain|include)|no)\s+(?P<what>[\w ,]+?)\s+{DETAIL}\b"
+                   r"(?!\s+(?:on|about|for|of|that|to)\b)", re.IGNORECASE)
+
+
+def lacking_table(sentence: str, context: DatasetContext) -> str:
+    """The table a sentence says is missing: "the data lacks carrier and seller detail", with a sellers table there."""
+    gap = LACKS.search(sentence)
+    named = {w.strip().lower().removesuffix("s") for w in re.split(r",|\band\b|\bor\b", gap["what"])} if gap else set()
+    return next((t.table for t in context.tables if t.table.lower().removesuffix("s") in named), "")
+
+
 def missing_problem(text: str, context: DatasetContext) -> str:
     """A sentence that says something is not in the data, when it is."""
     for sentence in SENTENCE.split(text or ""):
+        if table := lacking_table(sentence, context):
+            return (f"'{sentence.strip()}' is not right: the data has a table '{table}'. Measure it (find_causes and breakdown_by split by "
+                    "it), or say that it was not compared.")
         gap = NOT_THERE.search(sentence)
         if not gap or REASON.search(sentence):
             continue
