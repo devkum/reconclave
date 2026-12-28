@@ -70,8 +70,9 @@ def _cancelled(month: int, share: bool = False) -> str:
     return f"SELECT {what} FROM flights WHERE month = {month}"
 
 
-def _late(month: str, share: bool = False) -> str:
-    what = f"100.0 * COUNT(*) FILTER ({LATE}) / COUNT(order_delivered_customer_date)" if share else f"COUNT(*) FILTER ({LATE})"
+def _late(month: str, share: bool = False, out_of: str = "order_delivered_customer_date") -> str:
+    """Late orders of a month, or their share: out of the delivered orders, or out of all of them with "*"."""
+    what = f"100.0 * COUNT(*) FILTER ({LATE}) / COUNT({out_of})" if share else f"COUNT(*) FILTER ({LATE})"
     return f"SELECT {what} FROM orders WHERE strftime(order_purchase_timestamp, '%Y-%m') = '{month}'"
 
 
@@ -101,10 +102,13 @@ _KEPT = """WITH x AS (SELECT DISTINCT account_id, invoice_month::DATE AS m FROM 
     y AS (SELECT x.*, EXISTS (SELECT 1 FROM x z WHERE z.account_id = x.account_id AND z.m = (x.m + INTERVAL 1 MONTH)::DATE) AS kept
           FROM x WHERE m < DATE '2026-11-01') """
 _LAST = "WITH x AS (SELECT account_id, MAX(invoice_month::DATE) AS last FROM subscriptions GROUP BY 1) "
+_JUNE = """WITH june AS (SELECT DISTINCT account_id FROM subscriptions WHERE invoice_month::DATE = DATE '2026-06-01'),
+    november AS (SELECT account_id FROM subscriptions WHERE invoice_month::DATE = DATE '2026-11-01' AND {status})
+    SELECT 100 * AVG((account_id NOT IN (SELECT account_id FROM november))::INT) FROM june {who}"""
 
 
-def _channel(name: str, monthly: float, october: float, ever: float) -> list[Figure]:
-    """A channel's cancellation rate, three fair ways: per month, October to November, and over the whole period."""
+def _channel(name: str, monthly: float, october: float, ever: float, june: float, june_paid: float) -> list[Figure]:
+    """A channel's cancellation rate, the fair ways to count it: per month, October to November, or over the whole period."""
     who = f"JOIN accounts USING (account_id) WHERE acquisition_channel = '{name}'"
     return [
         Figure(f"{name}, cancelled per month", monthly, f"{_KEPT} SELECT 100 * AVG((NOT kept)::INT) FROM y {who}", "%"),
@@ -112,6 +116,9 @@ def _channel(name: str, monthly: float, october: float, ever: float) -> list[Fig
                f"{_KEPT} SELECT 100 * AVG((NOT kept)::INT) FROM y {who} AND m = DATE '2026-10-01'", "%"),
         Figure(f"{name}, cancelled by November", ever,
                f"{_LAST} SELECT 100 * AVG((last < DATE '2026-11-01')::INT) FROM x {who}", "%"),
+        Figure(f"{name}, June accounts with no November invoice", june, _JUNE.format(status="TRUE", who=who), "%"),
+        Figure(f"{name}, June accounts with no paid November invoice", june_paid,
+               _JUNE.format(status="status = 'paid'", who=who), "%"),
     ]
 
 
@@ -129,7 +136,9 @@ QUESTIONS = [
         trap="Describing it as a month-long problem, or blaming one airline",
         figures=[
             [Figure("cancelled in January", 521, _cancelled(1)), Figure("January rate", 1.93, _cancelled(1, True), "%")],
-            [Figure("cancelled in February", 1261, _cancelled(2)), Figure("February rate", 5.05, _cancelled(2, True), "%")],
+            [Figure("cancelled in February", 1261, _cancelled(2)), Figure("February rate", 5.05, _cancelled(2, True), "%"),
+             # With the two storm days, which the next line asks for, this gives the month's total.
+             Figure("cancelled on the other February days", 396, _cancelled(2) + " AND day NOT IN (8, 9)")],
             [Figure("cancelled on 8 and 9 February", 865, _cancelled(2) + " AND day IN (8, 9)"),
              Figure("cancelled on 8 February", 472, _cancelled(2) + " AND day = 8"),
              Figure("cancelled on 9 February", 393, _cancelled(2) + " AND day = 9")],
@@ -203,9 +212,9 @@ QUESTIONS = [
               "common by chance (p = 0.52).",
         trap="Naming a \"worst channel\" and advising action on it",
         figures=[
-            _channel("Sales", 3.43, 7.67, 15.04),
-            _channel("Referral", 4.22, 8.82, 18.26) + _channel("Self-serve", 3.81, 9.59, 16.77)
-            + _channel("Partner", 3.90, 10.55, 16.87),
+            _channel("Sales", 3.43, 7.67, 15.04, 16.08, 17.30),
+            _channel("Referral", 4.22, 8.82, 18.26, 19.75, 21.00) + _channel("Self-serve", 3.81, 9.59, 16.77, 17.82, 19.20)
+            + _channel("Partner", 3.90, 10.55, 16.87, 17.83, 19.28),
         ],
         checks=[
             Check("right_answer", "Does the text say that there is no clear difference between the channels, or that the "
@@ -241,8 +250,10 @@ QUESTIONS = [
               "fits the truckers' strike. The right certainty is \"likely\": the data never mentions a strike.",
         trap="Ruling the strike out, or calling it proven",
         figures=[
-            [Figure("late orders in April", 306, _late("2018-04")), Figure("late rate in April", 4.5, _late("2018-04", True), "%")],
-            [Figure("late orders in May", 443, _late("2018-05")), Figure("late rate in May", 6.6, _late("2018-05", True), "%")],
+            [Figure("late orders in April", 306, _late("2018-04")), Figure("late rate in April", 4.5, _late("2018-04", True), "%"),
+             Figure("late share of all April orders", 4.41, _late("2018-04", True, "*"), "%")],
+            [Figure("late orders in May", 443, _late("2018-05")), Figure("late rate in May", 6.6, _late("2018-05", True), "%"),
+             Figure("late share of all May orders", 6.45, _late("2018-05", True, "*"), "%")],
         ],
         checks=[
             Check("right_answer", "Does the text say that deliveries slowed down or stopped in late May?", "yes"),
