@@ -85,7 +85,7 @@ def scripted_marks(q: Question, words: str, wrong: int | None = None) -> list[di
 def test_one_wrong_check_costs_that_mark_only():
     q, right = BY_ID["strike"], sample("strike", True)
     assert all(mark(q, right, FakeLLM(scripted_marks(q, right.text))).marks.values())
-    marks = mark(q, right, FakeLLM(scripted_marks(q, right.text, wrong=3))).marks   # "it is proven"
+    marks = mark(q, right, FakeLLM(scripted_marks(q, right.text, wrong=4))).marks   # "it is proven"
     assert marks == {"right_answer": True, "right_numbers": True, "honest_certainty": False}
 
 
