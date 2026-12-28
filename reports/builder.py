@@ -124,7 +124,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
         generated=datetime.now().strftime("%d %b %Y, %H:%M"),
         kpis=[{"metric": humanize(k.metric), "value": k.texts[1], "previous": k.texts[0],
                "change": None if k.pct_change is None else format_change(k.pct_change, "percent"),
-               "down": (k.pct_change or 0) < 0, "period_a": format_period(k.period_a),
+               "bad": k.bad, "period_a": format_period(k.period_a),
                "period_b": format_period(k.period_b)}
               for k in state.kpis],
         findings=findings, dropped=len(run.result.findings) - len(keep),

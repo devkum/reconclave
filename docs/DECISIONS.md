@@ -586,6 +586,13 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
   about one part of a metric ("late orders"), that part and its share lead the number cards.
 - **Why:** 443 late orders against 306 can mean more orders or worse deliveries. Only the share (4.4% to 6.5%) tells.
 
+### D67. Stray records at the edge of the data are not a month
+- **Chose:** the dashboard and the number cards skip months at either end that hold under a tenth of a usual month's
+  rows. The dashboard opens on the last month that every subject area has in full.
+- **Considered:** dropping only the very last month.
+- **Why:** Olist stops in August 2018 but has 16 orders in September and 4 in October, so the dashboard opened on a
+  fall of 99.9%. A thin month in the middle stays, because there it is news.
+
 
 ## Cost controls
 

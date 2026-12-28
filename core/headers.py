@@ -64,6 +64,17 @@ def clean_headers(columns: list[str], given: dict[str, str]) -> tuple[dict[str, 
     return headers, problems
 
 
+FRACTION_WORDS = re.compile(r"(^|_)(share|rate|fraction)(_|$)", re.IGNORECASE)
+
+
+def is_fraction(result, column: str) -> bool:
+    """True for a share that a query of Claude's kept as part of one (late_share = 0.18), which reads as 18%."""
+    if result.tool != "run_sql" or not FRACTION_WORDS.search(column) or re.search(r"pct|percent|per_", column, re.IGNORECASE):
+        return False
+    values = [r.get(column) for r in result.rows if isinstance(r.get(column), (int, float)) and not isinstance(r.get(column), bool)]
+    return bool(values) and all(0 <= v <= 1 for v in values) and any(0 < v < 1 for v in values)
+
+
 def column_header(result, column: str) -> str:
     """The header to show for a column of a tool result: the checked one, or the column name in words."""
     return (result.args.get("headers") or {}).get(column) or label(column)

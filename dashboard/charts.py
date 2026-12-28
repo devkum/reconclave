@@ -40,7 +40,7 @@ import re
 import plotly.graph_objects as go
 
 from core.formatting import even_decimals, format_change, format_period, format_value
-from core.headers import column_header
+from core.headers import column_header, is_fraction
 from core.naming import filter_words, label, value_text, words
 from schemas.context import DatasetContext
 from schemas.report import ChartSpec
@@ -185,6 +185,9 @@ def chart_rows(spec: ChartSpec, result: ToolResult) -> list[dict]:
         # only the groups that explain something, strongest first: the same ones the table shows
         ranked = sorted(rows, key=lambda r: r["explained_pct"], reverse=True)
         rows = [r for r in ranked if stands_out(r)] or ranked[:1]
+    if spec.chart_type in ("bar", "line") and result.tool == "run_sql" and is_time(rows, spec.x):
+        rows = sorted(rows, key=lambda r: str(r[spec.x]))   # months read from left to right, whatever order the query gave
+        rows = rows[-MAX_BARS:] if spec.chart_type == "bar" else rows
     if spec.chart_type in ("bar", "waterfall"):
         rows = rows[:MAX_BARS]
     if spec.chart_type == "line":   # a part-covered first or last period would draw a fake collapse
@@ -194,6 +197,31 @@ def chart_rows(spec: ChartSpec, result: ToolResult) -> list[dict]:
 
 
 MONTH = re.compile(r"^\d{4}-\d{2}$")
+
+
+DAY = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def is_time(rows: list[dict], x: str) -> bool:
+    """True when the bars stand for months or days."""
+    return bool(rows) and all(MONTH.match(str(r.get(x))) or DAY.match(str(r.get(x))) for r in rows)
+
+
+def highlighted(spec: ChartSpec, result: ToolResult, rows: list[dict]) -> int | None:
+    """
+    Which bar of a single series stands out: the biggest mover of changes, the later of two periods, and otherwise
+    the leader. A ranking from a tool has its leader first; a query of Claude's comes in any order, so there it is
+    the highest bar.
+    """
+    values = [r.get(spec.y[0]) for r in rows]
+    sizes = [abs(v) if is_number(v) else -1 for v in values]
+    if not rows:
+        return None
+    if is_change(spec.y[0]):
+        return sizes.index(max(sizes))
+    if len(rows) == 2 and (spec.x == "period" or is_time(rows, spec.x)):
+        return 1
+    return sizes.index(max(sizes)) if result.tool == "run_sql" else 0
 
 
 def bar_label(row: dict, x: str, grain: str = "") -> str:
@@ -219,7 +247,7 @@ def small_decimals(values: list, unit: str) -> int | None:
 
 
 def unit_is_percent(unit: str) -> bool:
-    return unit in ("percent", "%", "pct", "pts", "points", "share")
+    return unit in ("percent", "%", "pct", "pts", "points", "share", "fraction")
 
 
 def is_change(column: str) -> bool:
@@ -232,6 +260,8 @@ def unit_for(spec: ChartSpec, result: ToolResult, context: DatasetContext | None
         return "pts"
     if any("pct" in c for c in spec.y):
         return "percent"
+    if spec.y and all(is_fraction(result, c) for c in spec.y):
+        return "fraction"
     if any(c in ("row_count", "rows_a", "rows_b") for c in spec.y):
         return "count"
     metric = context.metric(result.args.get("metric") or result.args.get("total_metric") or "") if context else None
@@ -344,10 +374,23 @@ def bar_gap(n: int) -> float:
 # ---------------------------------------------------------------------------
 
 def series_name(column: str, result: ToolResult) -> str:
-    """value_a -> the period it stands for, written for people (Oct 2026), so the legend says what each colour is."""
-    names = {"value_a": result.args.get("period_a"), "value_b": result.args.get("period_b")}
-    name = names.get(column)
-    return format_period(name) if name else column_header(result, column)
+    """value_a, rate_a, share_a_pct -> the period it stands for (Oct 2026), so the legend says what each colour is."""
+    side = re.search(r"_([ab])(_pct)?$", column)
+    period = result.args.get(f"period_{side[1]}") if side else None
+    if not period:
+        return column_header(result, column)
+    what = column[:side.start()]
+    return format_period(period) if what in ("value", "rate") else f"{label(what)}, {format_period(period)}"
+
+
+def series_names(spec: ChartSpec, result: ToolResult) -> list[str]:
+    """The legend: only the periods when both series show the same thing (share_a and share_b)."""
+    sides = [re.search(r"_([ab])(_pct)?$", c) for c in spec.y]
+    if len(sides) == 2 and all(sides) and len({c[:s.start()] for c, s in zip(spec.y, sides)}) == 1:
+        periods = [result.args.get(f"period_{s[1]}") for s in sides]
+        if all(periods):
+            return [format_period(p) for p in periods]
+    return [series_name(c, result) for c in spec.y]
 
 
 def style(fig: go.Figure, spec: ChartSpec, unit: str, legend: bool, n: int = 0) -> go.Figure:
@@ -366,7 +409,7 @@ def style(fig: go.Figure, spec: ChartSpec, unit: str, legend: bool, n: int = 0) 
     )
     fig.update_xaxes(showgrid=False, linecolor=GRID, type="category", tickfont={"color": MUTED})
     fig.update_yaxes(gridcolor=GRID, zerolinecolor="#BDC5CE", showticklabels=spec.chart_type == "line",
-                     ticksuffix="%" if unit == "percent" else "")
+                     ticksuffix="%" if unit == "percent" else "", tickformat=".0%" if unit == "fraction" else None)
     return fig
 
 
@@ -436,25 +479,21 @@ def build_figure(spec: ChartSpec, result: ToolResult, unit: str = "") -> go.Figu
 
     # bar: one series gets value labels; two series side by side get a legend instead
     fig = go.Figure()
-    two = len(spec.y) > 1
+    two, names = len(spec.y) > 1, series_names(spec, result)
     for i, col in enumerate(spec.y):
         y = [r.get(col) for r in rows]
         if two:                                   # before vs after: grey then navy
             colour = SLATE if i == 0 else NAVY
-        elif is_change(col):                      # a change: the biggest mover in the highlight colour
-            biggest = max(range(len(y)), key=lambda k: abs(y[k]) if is_number(y[k]) else -1, default=None)
-            colour = [ACCENT if k == biggest else SLATE for k in range(len(y))]
-        elif spec.x == "period" and len(y) == 2:  # two periods: the earlier one in grey
-            colour = [SLATE, NAVY]
-        else:                                     # a ranking: the leader in navy, the rest grey
-            colour = [NAVY if k == 0 else SLATE for k in range(len(y))]
+        else:                                     # one bar stands out, the rest are grey
+            key = highlighted(spec, result, rows)
+            colour = [(ACCENT if is_change(col) else NAVY) if k == key else SLATE for k in range(len(y))]
         places = small_decimals(y, unit)
         texts = [(f"{v:{'+' if is_change(col) else ''}.{places}f}" if is_number(v) else "") if places
                  else change_label(v) if is_change(col) else label(v) for v in y]
-        fig.add_bar(x=x, y=y, name=series_name(col, result), marker_color=colour,
+        fig.add_bar(x=x, y=y, name=names[i], marker_color=colour,
                     text=None if two else texts, textposition="outside", cliponaxis=False,
                     textfont={"color": TEXT}, customdata=texts,
-                    hovertemplate=f"{series_name(col, result)}<br>%{{x}}: %{{customdata}}<extra></extra>")
+                    hovertemplate=f"{names[i]}<br>%{{x}}: %{{customdata}}<extra></extra>")
     fig = style(fig, spec, unit, legend=two, n=len(rows) * (2 if two else 1) if two else len(rows))
     if two:
         fig.update_yaxes(showticklabels=True)

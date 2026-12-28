@@ -30,7 +30,7 @@
   .kpi:last-child { border-bottom: 0; }
   .kpi .name, .kpi .was { color: var(--quiet); font-size: 12.5px; } .kpi .was { text-align: right; }
   .kpi .value { font: 700 28px "Space Grotesk", sans-serif; color: #fff; }
-  .kpi .change { font-weight: 700; text-align: right; } .kpi .change.down { color: var(--orange); }
+  .kpi .change { font-weight: 700; text-align: right; } .kpi .change.bad { color: var(--orange); }
   .finding { margin-top: 48px; break-inside: avoid; }
   .finding .chart-card { padding: 10px 14px; }
   .meaning p { margin: 8px 0 0; }
@@ -75,7 +75,7 @@
       <div class="eyebrow" style="color:var(--orange)">{{ kpis[0].period_b }} vs {{ kpis[0].period_a }}</div>
       {% for k in kpis %}
       <div class="kpi"><div><div class="name">{{ k.metric }}</div><div class="value">{{ k.value }}</div></div>
-        <div>{% if k.change %}<div class="change {{ 'down' if k.down else 'up' }}">{{ k.change }}</div>{% endif %}
+        <div>{% if k.change %}<div class="change {{ "bad" if k.bad else "good" }}">{{ k.change }}</div>{% endif %}
              <div class="was">was {{ k.previous }}</div></div></div>
       {% endfor %}
     </div>

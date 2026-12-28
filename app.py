@@ -57,6 +57,7 @@ from agents.viz_agent import candidate_specs
 from core.llm import LLM, LLMError
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
 from reports.builder import cause_rows
+from dashboard.kpis import lower_is_better
 from dashboard.tables import SummaryTable, finding_tables, formatted_rows, table_html, tables_html
 from schemas.analysis import CHECKS, QUESTION_TYPES, AnalysisPlan
 from data.generate_ecommerce import generate
@@ -1326,6 +1327,7 @@ def show_kpis(kpis) -> None:
     st.caption(f"Key metrics, {format_period(kpis[0].period_b)} vs {format_period(kpis[0].period_a)} (computed by code from the semantic layer)")
     for col, k in zip(st.columns(len(kpis)), kpis):
         col.metric(label(k.metric), k.texts[1], help=k.description,
+                   delta_color="inverse" if lower_is_better(k.metric, k.unit) else "normal",   # more late orders is bad news
                    delta=None if k.pct_change is None else f"{k.pct_change:+.1f}%")
 
 
