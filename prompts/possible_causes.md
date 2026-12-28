@@ -19,7 +19,7 @@ For each cause, most likely first:
 
 - cause: what happened and how it moves the number, at most 12 words, in plain words. No table, column or metric names as they are written in the data ("late deliveries", not "delivery_result").
 - expect: what the data shows if it is true, at most 15 words. Name the change in the group AND its effect on the number: "Late orders take a bigger share, and the drop mostly goes away without them."
-- test: how to check it, at most 15 words, in plain words.
+- test: how to check it, at most 15 words, in plain words. For an event with a date, name the step it would disturb: a strike shows in the days orders were delivered, and hits orders placed before it that were still on the way. expect must say so too.
 - columns: the metrics and table.column names the test needs, exactly as written in the business context. This is the only place for such names.
 - testable: false when the data has no column for it. Then test says what is missing, and columns is empty. List at most one such cause, and only if it is really likely.
 

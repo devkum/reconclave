@@ -156,6 +156,20 @@ def _with_filters(args: dict, summary: dict, filters) -> None:
         summary["filter"] = filters_label(filters)
 
 
+def share_of_all(con, context, m, period_a: str, period_b: str, a, b) -> dict:
+    """
+    What part of the whole a filtered count or total is, in both periods: 306 late orders are 4.4% of all orders, 443
+    are 6.4%. A count alone can't tell "more of them went wrong" from "there were more of them".
+    """
+    if not m.additive or a is None or b is None:
+        return {}
+    all_a, *_ = _metric_value(con, context, m, period_a, [])
+    all_b, *_ = _metric_value(con, context, m, period_b, [])
+    if not all_a or not all_b:
+        return {}
+    return {"all_a": all_a, "all_b": all_b, "share_of_all_a_pct": round(100 * a / all_a, 2), "share_of_all_b_pct": round(100 * b / all_b, 2)}
+
+
 def compare_periods(con: duckdb.DuckDBPyConnection, context: DatasetContext,
                     metric: str, period_a: str, period_b: str, filters: dict | None = None) -> ToolResult:
     m = get_metric(context, metric)
@@ -167,6 +181,8 @@ def compare_periods(con: duckdb.DuckDBPyConnection, context: DatasetContext,
     summary = {"metric": metric, "unit": m.unit, "value_a": a, "value_b": b,
                "change": change, "pct_change": pct_change(a, b)}
     _with_filters(args, summary, fs)
+    if fs:
+        summary.update(share_of_all(con, context, m, period_a, period_b, a, b))
     return ToolResult(
         tool="compare_periods", args=args, summary=summary,
         columns=["period", "value", "row_count"],
@@ -323,6 +339,15 @@ def breakdown_by(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
             for key in ("weight_a", "weight_b", "contribution_pts", "share_of_losses_pct", "share_of_gains_pct"):
                 r.pop(key, None)
     split_count = bool(count_metric) and not m.additive   # an average has no volume to split off: leave the count out
+    if fs and m.additive:   # "more late orders in SP" may only mean more orders in SP
+        whole, ran_all, *_ = _segments(con, context, m, dimension, period_a, period_b, [])
+        sql.append(ran_all)
+        every = {w["segment"]: w for w in whole}
+        for r in rows:
+            for side in ("a", "b"):
+                of = (every.get(r["segment"]) or {}).get(f"value_{side}")
+                r[f"share_of_segment_{side}_pct"] = round(100 * (r[f"value_{side}"] or 0) / of, 2) if of else None
+        columns += ["share_of_segment_a_pct", "share_of_segment_b_pct"]
     count_name = count_metric = None if split_count else count_metric
     if count_metric:
         cm = get_metric(context, count_metric)

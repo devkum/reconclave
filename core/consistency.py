@@ -27,7 +27,7 @@ from sqlglot import exp
 
 import config
 from core.claims import missing_problem, ranking_problem
-from core.causes import measured_share, only_its_size, verdict_problem
+from core.causes import measured_share, only_its_size, untested_dates, verdict_problem
 from core.provenance import is_plain_number, show
 from schemas.analysis import AnalysisPlan, AnalysisResult, Finding, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -178,7 +178,8 @@ def gap_issues(result: AnalysisResult, context: DatasetContext) -> list[Provenan
             for n, t in texts if (p := missing_problem(t, context))]
 
 
-def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
+def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult],
+                   context: DatasetContext | None = None) -> list[str]:
     """What is missing from the work on causes: the scan, or a verdict for a cause in the approved plan."""
     problems = []
     if any(s.tool == "find_causes" for s in plan.steps) and not any(r.tool == "find_causes" for r in results.values()):
@@ -195,6 +196,10 @@ def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str
         problem = verdict_problem(v, share, only_its_size(v, plan, results, share))
         if problem:
             problems.append(f"The cause '{v.cause}' {problem}")
+        elif share is None and (dates := untested_dates(v, plan, results, context)):
+            problems.append(f"The cause '{v.cause}' is 'ruled_out', but its test needs {' or '.join(dates)}, and no result in its "
+                            "evidence looks at that. An event also hits what was already under way: check by that date, "
+                            "including rows that started earlier, or use 'not_measured'.")
     return problems
 
 

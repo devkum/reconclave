@@ -35,6 +35,7 @@ Charts and the report:
 """
 
 import shutil
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -425,11 +426,22 @@ def asked_metric(run) -> str:
     return run.plan.metric or (used.most_common(1)[0][0] if used else "")
 
 
+def asked_part(run) -> dict | None:
+    """The one filter most tool calls on the asked metric share ("late orders"), when the question is about a part of it."""
+    from collections import Counter
+    calls = [r for r in run.results_by_id.values() if r.args.get("metric") == asked_metric(run) and not r.error] if run else []
+    used = Counter(json.dumps(r.args["filters"], sort_keys=True) for r in calls if r.args.get("filters"))
+    if not used:
+        return None
+    filters, n = used.most_common(1)[0]
+    return json.loads(filters) if 2 * n > len(calls) else None
+
+
 def propose_charts(state: RunState, llm) -> None:
     """Stage 7: a checked chart per finding (one Haiku call) and the KPI cards (code only)."""
     run = state.analysis
     state.kpis = kpi_cards(analysis_context(state), state.db_path, state.logger, periods=analysed_periods(run),
-                           first=asked_metric(run))
+                           first=asked_metric(run), only=asked_part(run))
     state.charts = {}
     if run is not None and run.result is not None:
         state.charts = viz_agent.propose_charts(run.result, run.results_by_id, llm, state.logger,

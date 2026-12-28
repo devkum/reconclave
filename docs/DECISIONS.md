@@ -570,6 +570,22 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
   "first-time buyers rated lower" into "Supported", although 97% of buyers were first-time in October too.
 - **Limit:** the lines are a judgement. From 25% up, or without a measured share, runs can still differ.
 
+### D65. An event is looked for on every date of a record
+- **Chose:** find_causes and the facts before the list of causes also look at the other dates of the same records
+  (delivered, due, handed over), one half of the compared time further, for stretches of at least three unusual days.
+  A cause whose test needs such a date can't be ruled out by a query that never looked at it.
+- **Considered:** telling Claude about strikes and public holidays; scanning by purchase date only.
+- **Why:** a truckers' strike began on 21 May 2018. By purchase date, the orders placed after it were the least late,
+  so a live run ruled the strike out. By delivery date it is plain: 490 deliveries in a week instead of 1,790, and
+  most of May's late orders were on the way at that moment.
+- **Limit:** a quiet stretch shows that something happened, not what. Whatever takes long always straddles a date, so
+  the earlier period is cut at the same day for comparison.
+
+### D66. A part of a count is shown next to its whole
+- **Chose:** with a filter, a count or total also gives its share of all rows, per group too. When most tool calls are
+  about one part of a metric ("late orders"), that part and its share lead the number cards.
+- **Why:** 443 late orders against 306 can mean more orders or worse deliveries. Only the share (4.4% to 6.5%) tells.
+
 
 ## Cost controls
 

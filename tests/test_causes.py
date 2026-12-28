@@ -18,7 +18,7 @@ import orchestrator
 from agents.analytics_agent import SUBMIT, complete_plan, propose_plan, run_analysis
 from agents.report_agent import check_draft
 from core import cleaning, database
-from core.causes import check_causes, fair_verdict, measured_share, settle_verdicts
+from core.causes import check_causes, fact_lines, fair_verdict, measured_share, settle_verdicts
 from core.claims import missing_problem, ranking_problem
 from core.consistency import cause_problems, date_problem, fit_issues, part_problem, unexplained_note
 from core.query_checks import on_clean_tables
@@ -33,6 +33,7 @@ from schemas.context import DatasetContext
 from schemas.report import ChartSpec, ReportDraft
 from tests.fakes import FakeLLM, tool
 from tools.base import ToolError, ToolResult, join_path
+from tools.cause_tools import change_facts
 from tools.registry import run_tool
 from tools.stats_tools import own_moves
 
@@ -502,10 +503,51 @@ def test_a_chart_title_that_ranks_wrongly_gets_the_plain_title(shop, monkeypatch
         assert (state.charts[1].title == f"{who} fell most") is kept
 
 
+def test_an_event_that_hits_what_is_under_way(tmp_path):
+    """Trucks stand still from 21 to 31 May. Orders placed before that arrive late; the ones placed after are promised later."""
+    path, begin, stop, go = tmp_path / "strike.duckdb", date(2026, 4, 1), date(2026, 5, 21), date(2026, 6, 1)
+    orders = []
+    for n in range(100):
+        placed = begin + timedelta(days=n)
+        arrived = placed + timedelta(days=7)
+        arrived = go + timedelta(days=arrived.day % 5) if stop <= arrived < go else arrived
+        promised = placed + timedelta(days=30 if stop <= placed < go else 8)
+        orders += [(f"O{n}-{i}", placed, promised, arrived if i or n % 9 else promised + timedelta(days=1)) for i in range(10)]
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE orders (order_id VARCHAR, ordered_at DATE, promised DATE, arrived DATE)")
+        con.executemany("INSERT INTO orders VALUES (?, ?, ?, ?)", orders)
+    keep = {**CONTEXT, "tables": CONTEXT["tables"][:1], "relationships": [], "metrics": [CONTEXT["metrics"][1]],
+            "columns": [c for c in CONTEXT["columns"] if c["table"] == "orders" and c["column"] != "customer_id"]}
+    context = DatasetContext.model_validate(keep)
+    cleaning.rebuild([], path, derived=context.derived)
+    may = {"metric": "order_count", "period_a": "2026-04", "period_b": "2026-05"}
+    scan = run_tool("find_causes", {**may, "filters": {"delivery_result": "Late"}}, context, path)
+    event = next(e for e in scan.summary["unusual_on_other_dates"] if e["date_column"] == "orders.arrived")
+    assert (event["from"], event["to"]) == ("2026-05-21", "2026-05-31")
+    assert event["rows"] < 0.1 * event["typical"]
+    assert event["share_of_period_b_pct"] > 90 and event["started_before_ended_after_b"] > 5 * event["started_before_ended_after_a"]
+    assert scan.summary["share_of_all_b_pct"] > 2 * scan.summary["share_of_all_a_pct"]
+    with duckdb.connect(str(path), read_only=True) as con:
+        assert "Counted by arrived, 21 May 2026 to 31 May 2026 had unusually few orders" in " ".join(fact_lines(change_facts(con, context, **may), context))
+
+    # Placed after 21 May is not where the strike shows, so that alone can't rule it out.
+    plan = AnalysisPlan.model_validate({**WHY, "possible_causes": [cause("Truckers went on strike.", columns=["orders.ordered_at", "orders.arrived"])]})
+    ask = lambda column: run_tool("run_sql", {"title": "Late orders", "sql": (
+        f"SELECT COUNT(*) AS late_orders FROM orders WHERE delivery_result = 'Late' AND {column} >= DATE '2026-05-21'")}, context, path)
+    results = {"t1": scan, "t2": ask("ordered_at"), "t3": ask("arrived")}
+    for evidence, stands in (("t2", False), ("t3", True)):
+        result = AnalysisResult.model_validate(answer(causes=[CauseVerdict(number=1, cause="Strike", verdict="ruled_out", reason="r",
+                                                                         evidence=[evidence]).model_dump()]))
+        assert any("already under way" in p for p in cause_problems(result, plan, results, context)) is not stands
+        settle_verdicts(result, plan, results, context)
+        assert result.causes[0].verdict == ("ruled_out" if stands else "not_measured")
+
+
 def test_not_in_the_data_is_looked_up():
     context = DatasetContext.model_validate(CONTEXT)
     assert "orders.delivery_result" in missing_problem("Delivery results by courier are not in the data.", context)
-    for fine in ("The data has no carrier information.", "Why the delivery result got worse is not in the data.", "Late orders rose."):
+    assert "a table 'payments'" in missing_problem("The cause is open; the data lacks carrier and payment detail.", context)
+    for fine in ("The data has no carrier information.", "The data has no payment dispatch records.", "There is no customer data on income.", "Why the delivery result got worse is not in the data.", "Late orders rose."):
         assert missing_problem(fine, context) == "", fine
 
 

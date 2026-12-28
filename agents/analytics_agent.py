@@ -571,7 +571,7 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     writing = writing_issues(result) + gap_issues(result, context)
     too_long = length_issues(result)
     add_untestable(result, run.plan)
-    causes = cause_problems(result, run.plan, run.results_by_id)
+    causes = cause_problems(result, run.plan, run.results_by_id, context)
     if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0) or (
             causes and fixes_left["causes"] > 0):
         log("findings_rejected", reason="provenance" if issues else "causes" if causes else "writing", causes=causes,
@@ -594,10 +594,10 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     lowered = limit_confidence(result, issues)
     if lowered:
         log("confidence_lowered", findings=lowered, reason="a total was not confirmed, or the pieces don't fit together")
-    corrected = settle_verdicts(result, run.plan, run.results_by_id)   # what a cause explains is looked up, not claimed
+    corrected = settle_verdicts(result, run.plan, run.results_by_id, context)   # what a cause explains is looked up, not claimed
     if corrected:
         log("cause_verdicts_corrected", changed=corrected)
-        causes = cause_problems(result, run.plan, run.results_by_id)
+        causes = cause_problems(result, run.plan, run.results_by_id, context)
     result.unanswered += [c for c in causes if c not in result.unanswered]   # so Continue can finish them
     note = unexplained_note(run.results_by_id) if run.plan.question_type == "driver" else ""
     if note and note not in result.caveats:

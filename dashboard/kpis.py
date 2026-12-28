@@ -16,8 +16,9 @@ from pathlib import Path
 
 from core import database
 from core.formatting import even_decimals, format_value
+from core.naming import filter_words, words
 from schemas.context import DatasetContext
-from tools.base import resolve_table, table_date
+from tools.base import pct_change, resolve_table, table_date
 from tools.registry import run_tool
 
 MAX_CARDS = 4
@@ -69,19 +70,35 @@ def latest_complete_months(context: DatasetContext, db_path: Path | None = None)
     return month_label(previous), month_label(last)
 
 
+def part_cards(context, metric: str, only: dict, a: str, b: str, db_path, logger) -> list[KPI]:
+    """Two cards for a part of a metric: how much it is, and what share of the whole."""
+    result = run_tool("compare_periods", {"metric": metric, "period_a": a, "period_b": b, "filters": only}, context, db_path, logger)
+    m, s = context.metric(metric), result.summary
+    if result.error or m is None or s.get("share_of_all_a_pct") is None:
+        return []
+    part = filter_words(s["filter"])
+    x, y = s["share_of_all_a_pct"], s["share_of_all_b_pct"]
+    card = lambda name, unit, before, after, change: KPI(metric=name, description=m.description, unit=unit, period_a=a, period_b=b,
+                                                         value_a=before, value_b=after, pct_change=change, sql=result.sql)
+    return [card(f"{words(metric)} ({part})", m.unit, s["value_a"], s["value_b"], s["pct_change"]),
+            card(f"share of {words(metric)} ({part})", "percent", x, y, pct_change(x, y))]
+
+
 def kpi_cards(context: DatasetContext, db_path: Path | None = None, logger=None,
-              periods: tuple[str, str] | None = None, first: str = "") -> list[KPI]:
+              periods: tuple[str, str] | None = None, first: str = "",
+              only: dict | None = None) -> list[KPI]:
     """
     One KPI per metric (at most MAX_CARDS), for the latest complete month vs the one before. The metric the
-    question is about comes first, then the additive totals.
+    question is about comes first, then the additive totals. When the question is about a part of that metric
+    (only = {"delivery_result": "Late"}), that part and its share of the whole lead.
     """
     periods = periods or latest_complete_months(context, db_path)
     if periods is None:
         return []
     a, b = periods
     metrics = sorted(context.metrics, key=lambda m: (m.name != first, not m.additive))[:MAX_CARDS]
-    cards = []
-    for m in metrics:
+    cards = part_cards(context, first, only, a, b, db_path, logger) if only else []
+    for m in metrics[:MAX_CARDS - len(cards)]:
         result = run_tool("compare_periods", {"metric": m.name, "period_a": a, "period_b": b}, context, db_path, logger)
         if result.error:
             continue
