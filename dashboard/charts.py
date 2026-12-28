@@ -50,6 +50,11 @@ MAX_BARS = 12  # more than this and a bar chart stops being readable
 MIN_EXPLAINED_PCT = 5   # a group that explains less of a change than this is left out of charts and tables
 
 
+def stands_out(row: dict) -> bool:
+    """A group worth showing: it explains something, and more than its size alone would."""
+    return row["explained_pct"] >= MIN_EXPLAINED_PCT and (row.get("beyond_size_pct") or 0) > 0
+
+
 def plotly_config(title: str = "chart", responsive: bool = True) -> dict:
     """
     Settings for the chart toolbar. The camera icon downloads the chart as a PNG at
@@ -179,7 +184,7 @@ def chart_rows(spec: ChartSpec, result: ToolResult) -> list[dict]:
     if spec.chart_type == "bar" and result.tool == "find_causes" and spec.y == ["explained_pct"]:
         # only the groups that explain something, strongest first: the same ones the table shows
         ranked = sorted(rows, key=lambda r: r["explained_pct"], reverse=True)
-        rows = [r for r in ranked if r["explained_pct"] >= MIN_EXPLAINED_PCT] or ranked[:1]
+        rows = [r for r in ranked if stands_out(r)] or ranked[:1]
     if spec.chart_type in ("bar", "waterfall"):
         rows = rows[:MAX_BARS]
     if spec.chart_type == "line":   # a part-covered first or last period would draw a fake collapse

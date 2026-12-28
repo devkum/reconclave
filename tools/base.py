@@ -17,6 +17,7 @@ This file holds the pieces every tool needs:
 """
 
 import math
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -26,6 +27,7 @@ from pydantic import BaseModel
 
 import config
 from core import database, sql_guard
+from core.query_checks import on_clean_tables
 from schemas.context import ColumnInfo, DatasetContext, MetricDef
 
 
@@ -35,6 +37,10 @@ class ToolError(Exception):
 
 class HeaderError(ToolError):
     """Only the wording of a table is wrong, not the query: trying again doesn't use up a tool call."""
+
+
+class QueryError(ToolError):
+    """A custom query counts something more than once. Writing it properly doesn't use up a tool call either."""
 
 
 class ToolResult(BaseModel):
@@ -140,9 +146,8 @@ def join_path(context: DatasetContext, start: str, end: str) -> list[tuple[str, 
         if r.from_table == end and r.to_table == start:
             return [(r.to_column, r.from_table, r.from_column)]
     if linked(context, start, end):
-        raise ToolError(f"One row of '{start}' can match several rows of '{end}', so its values can't be split by "
-                        f"'{end}' without counting the same row more than once. The join itself is fine and approved: "
-                        f"never advise approving it. Use a dimension of '{start}' or of a table it points to.")
+        raise ToolError(f"One row of '{start}' can match several rows of '{end}', so there is no single value to look up. "
+                        "The join itself is fine and approved.")
     raise ToolError(f"The data has no link between '{start}' and '{end}', directly or through another table.")
 
 
@@ -159,6 +164,14 @@ def linked(context: DatasetContext, start: str, end: str) -> bool:
     return end in seen
 
 
+def level_names(path: list[tuple[str, str, str]]) -> tuple[str, str]:
+    """
+    The aliases of one level of a lookup: its table, and the level inside it. They contain the table's name, because
+    a query can hold several lookups (a split and a filter) and the SQL guard knows each alias as one table.
+    """
+    return f"t{len(path)}_{re.sub(r'[^0-9a-zA-Z]', '_', path[0][1])}", f"n{len(path)}"
+
+
 def lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str, list[str]]:
     """
     SQL for one row per key of the path's first table, with the wanted column from its last table, as
@@ -169,8 +182,49 @@ def lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str,
     if len(path) == 1:
         return f"SELECT {q(key)} AS join_key, MIN({q(column)}) AS value FROM {source} GROUP BY {q(key)}", [source]
     inner, tables = lookup_sql(con, path[1:], column)
-    return (f"SELECT t.{q(key)} AS join_key, MIN(n.value) AS value FROM {source} AS t "
-            f"LEFT JOIN ({inner}) AS n ON t.{q(path[1][0])} = n.join_key GROUP BY t.{q(key)}"), [source, *tables]
+    t, n = level_names(path)
+    return (f"SELECT {t}.{q(key)} AS join_key, MIN({n}.value) AS value FROM {source} AS {t} "
+            f"LEFT JOIN ({inner}) AS {n} ON {t}.{q(path[1][0])} = {n}.join_key GROUP BY {t}.{q(key)}"), [source, *tables]
+
+
+SEVERAL = "(several)"   # the group for rows that match more than one value
+
+
+def split_path(context: DatasetContext, start: str, end: str) -> tuple[list[tuple[str, str, str]], bool]:
+    """
+    (the steps from a table to a dimension's table, can one row match several rows on the way?). The first choice
+    looks up one row at a time (join_path); otherwise the shortest way that may pass from one order to its
+    many items.
+    """
+    both = [(r.from_table, r.from_column, r.to_table, r.to_column) for r in context.relationships]
+    for edges, many in ((both, False), (both + [(t, tc, f, fc) for f, fc, t, tc in both], True)):
+        paths, seen = [(start, [])], {start}
+        while paths:
+            here, path = paths.pop(0)
+            if here == end:
+                return path, many
+            for a, a_col, b, b_col in edges:
+                if a == here and b not in seen:
+                    seen.add(b)
+                    paths.append((b, [*path, (a_col, b, b_col)]))
+    raise ToolError(f"The data has no link between '{start}' and '{end}', directly or through another table.")
+
+
+def group_lookup_sql(con, path: list[tuple[str, str, str]], column: str) -> tuple[str, list[str]]:
+    """
+    Like lookup_sql, for a dimension on the many side: one row per key, with the value all its rows share, or
+    "(several)" when they differ. An order with two items from one state belongs to that state; an order
+    with items from two states goes in a group of its own. So every row is counted exactly once.
+    """
+    _, table, key = path[0]
+    source = resolve_table(con, table)
+    one = lambda v: f"CASE WHEN COUNT(DISTINCT {v}) > 1 THEN '{SEVERAL}' ELSE MIN({v}) END AS value"
+    if len(path) == 1:
+        return (f"SELECT {q(key)} AS join_key, {one(f'CAST({q(column)} AS VARCHAR)')} FROM {source} GROUP BY {q(key)}"), [source]
+    inner, tables = group_lookup_sql(con, path[1:], column)
+    t, n = level_names(path)
+    return (f"SELECT {t}.{q(key)} AS join_key, {one(f'{n}.value')} FROM {source} AS {t} "
+            f"LEFT JOIN ({inner}) AS {n} ON {t}.{q(path[1][0])} = {n}.join_key GROUP BY {t}.{q(key)}"), [source, *tables]
 
 
 def reachable(context: DatasetContext, start: str, end: str) -> bool:
@@ -234,8 +288,8 @@ def _attach(context: DatasetContext, con, metric: MetricDef, dim: ColumnInfo, al
     """(select expression, join SQL, extra tables) that adds one dimension to the metric's rows as `alias`."""
     if dim.table == metric.table:
         return f"m.{q(dim.column)} AS {alias}", "", []
-    path = join_path(context, metric.table, dim.table)
-    lookup, tables = lookup_sql(con, path, dim.column)
+    path, many = split_path(context, metric.table, dim.table)
+    lookup, tables = (group_lookup_sql if many else lookup_sql)(con, path, dim.column)
     return f"d{n}.value AS {alias}", f" LEFT JOIN ({lookup}) AS d{n} ON m.{q(path[0][0])} = d{n}.join_key", tables
 
 
@@ -250,7 +304,8 @@ def metric_base_sql(con, context: DatasetContext, metric: MetricDef, dimension: 
     in orders), it is looked up through the approved relationships, through a middle
     table if need be (reviews -> orders -> customers). Every looked-up table is first
     reduced to one row per key, so a duplicate key there can never double count the
-    metric. Analogy: a VLOOKUP that always returns exactly one match.
+    metric. When one row can match several (an order with items from two sellers), it gets the value they
+    share or the group "(several)". Analogy: a VLOOKUP that always returns exactly one match.
     """
     try:
         source, _, tables = dated_source(con, context, metric.table)
@@ -338,8 +393,9 @@ def run_query(con: duckdb.DuckDBPyConnection, sql: str) -> tuple[list[str], list
     Check SQL with the guard, run it, and return (columns, rows, sql_that_ran).
     Even our own template SQL goes through the guard: the metric expressions
     and filters inside it were written by the AI, so they get checked too.
+    A query on "orders" reads the cleaned orders once they exist, like every other tool.
     """
-    check = sql_guard.validate_sql(sql, database.get_catalog(con))
+    check = sql_guard.validate_sql(on_clean_tables(sql, database.list_tables(con)), database.get_catalog(con))
     if not check.ok:
         raise ToolError(f"Query rejected by the SQL guard: {check.error}")
     try:

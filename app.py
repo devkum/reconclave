@@ -1565,7 +1565,7 @@ def stage_findings() -> None:
                 title="", header=["Possible cause", "Verdict", "Explains", "Why", "From tool call"], rows=rows,
                 numeric=[False, False, True, False, False],
                 note="Explains: how much of the change goes away without it. Causes overlap, so the parts don't add up "
-                     "to 100%." if any(r[2] for r in rows) else "")]), unsafe_allow_html=True)
+                     "to 100%. (its size): a big group that moved like all the others." if any(r[2] for r in rows) else "")]), unsafe_allow_html=True)
         general = [i for i in run.provenance if i.finding == 0]   # about the answer or the data notes
         if general:
             st.caption("About the answer and the data notes:")
@@ -1943,7 +1943,7 @@ def stage_report() -> None:
         st.markdown("\n".join(f"{i}. {fill(t, numbers)}" for i, t in enumerate(edited.key_takeaways, start=1)))
         st.write(fill(edited.executive_summary, numbers))
         st.markdown("\n".join(f"- {fill(r, numbers)}" for r in edited.recommendations))
-    problems = check_draft(edited, numbers)
+    problems = check_draft(edited, numbers, orchestrator.claim_check(ss.state))
     for p in problems:
         st.warning(p)
     if not problems:

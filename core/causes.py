@@ -28,6 +28,7 @@ from tools.base import ToolResult
 MAX_CAUSES = 5
 MAX_WORDS = {"cause": 16, "expect": 20, "test": 20}   # the prompt asks for a little less
 FAIR_SHARE_PCT = 25      # a cause that explains less than this is not "supported"
+NO_SHARE_PCT = 10        # a cause that explains less than this is ruled out: the number moved the same without it
 CLEAR_SHARE_PCT = 50     # a cause that explains more than this can't be waved away
 MANY_FACTS = 8
 CODE_NAME = re.compile(r"\b[A-Za-z]\w*\.[A-Za-z]\w*\b|\b\w*[A-Za-z0-9]_\w+\b")   # orders.city, delivery_result
@@ -170,6 +171,9 @@ def share_in(r: ToolResult, column: str, value: str | None, about: set[str]) -> 
         else:   # only the group's name: fine as long as one column has it, or the cause says which column
             rows = [x for x in r.rows if same(x["group"], column)]
             rows = [x for x in rows if x["factor"].lower() in about] or rows
+            if not rows:   # a whole split ("seller_state"): its strongest group stands for it
+                best = next((b for c, b in r.summary.get("best_group_per_split", {}).items() if same(c, column)), None)
+                return best["explained_pct"] if best else None
         return rows[0]["explained_pct"] if len(rows) == 1 else None
     dimension = str(r.args.get("dimension") or "").split(".")[-1]
     if r.tool in ("mix_vs_rate", "breakdown_by") and value is not None and same(dimension, column):
@@ -187,13 +191,24 @@ def share_in(r: ToolResult, column: str, value: str | None, about: set[str]) -> 
     return None
 
 
+def splits_of(cause: PossibleCause | None, results: dict[str, ToolResult], plan: AnalysisPlan) -> list[str]:
+    """The splits a planned cause needs that the cause scan has measured, by column name."""
+    scanned = {c.lower() for r in whole_change(results, plan) if r.tool == "find_causes"
+               for c in r.summary.get("best_group_per_split", {})}
+    names = [c.split(".")[-1] for c in cause.columns] if cause else []
+    return [n for n in dict.fromkeys(names) if n.lower() in scanned]
+
+
 def measured_share(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult]) -> float | None:
     """How much of the change this cause explains according to the tool results, 0 to 100, or None if nothing measured it."""
-    if not verdict.group.strip():
+    cause, group = cause_of(verdict, plan), verdict.group.strip()
+    if not group and cause is not None and cause.testable and len(splits := splits_of(cause, results, plan)) == 1:
+        group = splits[0]   # it names no group, but its test needs exactly one split that was scanned
+    if not group:
         return None
-    column, _, value = (x.strip().strip("'\"") for x in verdict.group.partition("="))
+    column, _, value = (x.strip().strip("'\"") for x in group.partition("="))
     column = column.split(".")[-1]
-    planned = plan.possible_causes[verdict.number - 1].columns if 0 < verdict.number <= len(plan.possible_causes) else []
+    planned = cause.columns if cause else []
     about = {c.split(".")[-1].lower() for c in planned}
     order = ("find_causes", "mix_vs_rate", "breakdown_by", "decompose_metric")
     for r in sorted((r for r in whole_change(results, plan) if r.tool in order), key=lambda r: order.index(r.tool)):
@@ -203,16 +218,64 @@ def measured_share(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str,
     return None
 
 
-def verdict_problem(v: CauseVerdict, share: float | None) -> str:
+def only_its_size(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult], share: float | None) -> bool:
+    """
+    True when the group explains no more than its own size: São Paulo sellers hold 68% of the reviews and "explain" 44% of
+    the drop, because any big group does. It moved like all the others, so it is not what caused the change.
+    """
+    if share is None:
+        return False
+    column, _, value = (x.strip().strip("'\"") for x in (verdict.group or "").partition("="))
+    column = column.split(".")[-1]
+    for r in whole_change(results, plan):
+        if r.tool != "find_causes":
+            continue
+        rows = [x for x in r.rows if (same(x["factor"], column) and same(x["group"], value)) or (not value and same(x["group"], column))]
+        if not rows:
+            wanted = [column] if column else splits_of(cause_of(verdict, plan), results, plan)
+            rows = [b for c, b in r.summary.get("best_group_per_split", {}).items() if any(same(c, w) for w in wanted)
+                    and (not value or same(b["group"], value))]
+        if len(rows) == 1 and rows[0].get("beyond_size_pct") is not None:
+            return rows[0]["beyond_size_pct"] <= 0
+    return False
+
+
+def cause_of(verdict: CauseVerdict, plan: AnalysisPlan) -> PossibleCause | None:
+    return plan.possible_causes[verdict.number - 1] if 0 < verdict.number <= len(plan.possible_causes) else None
+
+
+def verdict_problem(v: CauseVerdict, share: float | None, by_size: bool = False) -> str:
     """Why this verdict can't stand, or ''."""
+    fair = fair_verdict(v.verdict, share, by_size)
+    group = v.group.strip() or "its strongest group"
     if v.verdict == "supported" and share is None:
         return ("is 'supported', but no result measures how much of the change it explains. Name its group in `group`, get it "
                 "from find_causes, mix_vs_rate, breakdown_by or decompose_metric without filters, or use 'not_measured'.")
-    if v.verdict == "supported" and share < FAIR_SHARE_PCT:
-        return f"is 'supported', but {v.group} explains only {share:g}% of the change. Use 'minor'."
-    if v.verdict in ("minor", "ruled_out") and share is not None and share >= CLEAR_SHARE_PCT:
-        return f"is '{v.verdict}', but leaving out {v.group} takes away {share:g}% of the change. Look again."
-    return ""
+    if v.verdict in ("minor", "ruled_out") and share is not None and share >= CLEAR_SHARE_PCT and not by_size:
+        return f"is '{v.verdict}', but leaving out {group} takes away {share:g}% of the change. Look again."
+    if fair == v.verdict:
+        return ""
+    if by_size:
+        return (f"is '{v.verdict}', but {group} explains no more of the change than its own size, so it moved like all the "
+                f"others. Use '{fair}'.")
+    return (f"is '{v.verdict}', but {group} explains {share:g}% of the change. Under {NO_SHARE_PCT}% is 'ruled_out', from there "
+            f"to {FAIR_SHARE_PCT}% is 'minor'. Use '{fair}'.")
+
+
+def fair_verdict(verdict: str, share: float | None, by_size: bool = False) -> str:
+    """
+    The verdict that goes with a measured share, so the same cause doesn't end as "ruled out" in one run and "explains
+    little" in the next. From 25% to 50% there is room for judgement.
+    """
+    if share is None:
+        return "not_measured" if verdict == "supported" else verdict
+    if share < NO_SHARE_PCT or by_size:
+        return "ruled_out"
+    if share < FAIR_SHARE_PCT:
+        return "minor"
+    if verdict in ("not_measured", "cant_tell") or (verdict == "minor" and share >= CLEAR_SHARE_PCT):
+        return "supported"
+    return verdict
 
 
 def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
@@ -223,10 +286,8 @@ def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[st
     changed = []
     for v in result.causes:
         v.explains_pct = share = measured_share(v, plan, results)
-        if not verdict_problem(v, share):
-            continue
-        new = ("not_measured" if share is None else "minor") if v.verdict == "supported" else (
-            "supported" if v.verdict == "minor" else v.verdict)
+        v.only_its_size = only_its_size(v, plan, results, share)
+        new = fair_verdict(v.verdict, share, v.only_its_size)
         if new != v.verdict:
             changed.append(f"{v.cause}: {v.verdict} -> {new}")
             v.verdict = new

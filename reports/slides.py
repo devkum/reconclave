@@ -886,7 +886,7 @@ def finding_slide(deck: Deck, state, n: int, spec: ChartSpec | None) -> None:
         drawn = add_chart(slide, spec, results[spec.source], state.context, MARGIN, top, bottom - top - Inches(0.35))
         note = drawn[1] if drawn else ""
         if drawn and spec.y == ["explained_pct"]:   # say what the percentages are of
-            note = "How much of the change goes away without each group. Groups overlap, so they don't add up to 100%."
+            note = "How much of the change goes away without each group. Groups overlap. Big ones that moved like all the others are left out."
     elif tables:
         # The table's own title says what the rows are, so the headers can stay short.
         title_h = max(Inches(0.35), text_height(tables[0].title, SIZE_BODY + 1, LEFT_W, char_w=0.55))

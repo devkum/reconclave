@@ -99,12 +99,17 @@ def check_text(text: str, numbers: list[ReportNumber]) -> list[str]:
     return problems + style_problems(text)   # and the house style
 
 
-def check_draft(draft: ReportDraft, numbers: list[ReportNumber]) -> list[str]:
-    """Every problem in a draft (numbers, style, length), labelled with where it is."""
+def check_draft(draft: ReportDraft, numbers: list[ReportNumber], claims=None) -> list[str]:
+    """
+    Every problem in a draft (numbers, style, length), labelled with where it is. claims is an extra check of each
+    text against the results, from the orchestrator: text -> problem or ''.
+    """
     parts = [("Title", draft.title, "title"), ("Executive summary", draft.executive_summary, "summary")]
     parts += [(f"Takeaway {i}", t, "takeaway") for i, t in enumerate(draft.key_takeaways, start=1)]
     parts += [(f"Recommendation {i}", r, "recommendation") for i, r in enumerate(draft.recommendations, start=1)]
-    return [f"{where}: {p}" for where, text, part in parts for p in check_text(text, numbers) + too_long(text, part)]
+    look = lambda text: [p for p in [claims(text) if claims else ""] if p]
+    return [f"{where}: {p}" for where, text, part in parts
+            for p in check_text(text, numbers) + too_long(text, part) + look(text)]
 
 
 def shorten_draft(draft: ReportDraft) -> ReportDraft:
@@ -128,7 +133,7 @@ def findings_as_text(result: AnalysisResult, keep: list[int]) -> str:
 
 
 def draft_report(question: str, result: AnalysisResult, keep: list[int], numbers: list[ReportNumber], llm,
-                 feedback: str = "", logger=None) -> tuple[ReportDraft, list[str]]:
+                 feedback: str = "", logger=None, claims=None) -> tuple[ReportDraft, list[str]]:
     """Claude's draft and any problems code still found in it after one retry."""
     catalogue = "\n".join(f"{{{n.key}}} = {n.display}  ({n.label})" for n in numbers) or "(no numbers)"
     prompt = f"Question: {question}\n\n{findings_as_text(result, keep)}\n\n## Numbers list\n{catalogue}"
@@ -136,7 +141,7 @@ def draft_report(question: str, result: AnalysisResult, keep: list[int], numbers
         prompt += f"\n\nThe reviewer gave this feedback on an earlier draft. Follow it:\n{feedback}"
 
     draft = llm.ask(stage="report", system=load_prompt("report"), prompt=prompt, output_schema=ReportDraft)
-    problems = check_draft(draft, numbers)
+    problems = check_draft(draft, numbers, claims)
     if problems:
         if logger:
             logger.log("report_draft_rejected", problems=problems)
@@ -145,7 +150,7 @@ def draft_report(question: str, result: AnalysisResult, keep: list[int], numbers
         draft = llm.ask(stage="report", system=load_prompt("report"), prompt=retry, output_schema=ReportDraft)
         if not feedback:   # with feedback the length may be what the reviewer asked for
             draft = shorten_draft(draft)
-        problems = check_draft(draft, numbers)
+        problems = check_draft(draft, numbers, claims)
     if logger:
         logger.log("report_drafted", draft=draft.model_dump(), problems=problems)
     return draft, problems

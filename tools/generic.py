@@ -32,9 +32,10 @@ import duckdb
 import config
 from core.headers import TITLE_WORDS, clean_headers, tidy_header
 from core.naming import MONTHS, MONTHS_OR_WORDS, label
+from core.query_checks import repeat_problem
 from schemas.context import DatasetContext
 from tools.base import (
-    HeaderError, ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
+    HeaderError, QueryError, ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
     dated_source, parse_filters, parse_period, pct_change, period_filter, q, resolve_table, run_query, table_date,
     time_column,
 )
@@ -109,6 +110,9 @@ def run_sql(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, t
             headers: dict[str, str] | None = None, line_label: str = "", value_label: str = "",
             total_column: str = "") -> ToolResult:
     columns, rows, ran = run_query(con, sql)
+    repeats = repeat_problem(con, ran)
+    if repeats:
+        raise QueryError(repeats)
     given = {k.lower() for k, v in (headers or {}).items() if v}
     bad = cryptic_columns([c for c in columns if c.lower() not in given])
     if bad:
