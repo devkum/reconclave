@@ -80,21 +80,13 @@ def _repeated(con, tree: exp.Expression, select: exp.Select, sources: dict[str, 
     looked = [a for a, t in sources.items() if t.lower() in real]
     if not looked:
         return set()
-    probe = probe.select("COUNT(*)", *(f'COUNT("{a}")' for a in looked), *(f'COUNT(DISTINCT "{a}")' for a in looked),
-                         dialect="duckdb")
+    # rowid is the row's own number in its table, and empty where a LEFT JOIN found no match
+    probe = probe.select(*(f'COUNT("{a}".rowid)' for a in looked), *(f'COUNT(DISTINCT "{a}".rowid)' for a in looked), dialect="duckdb")
     ctes = [c.copy() for c in tree.find_all(exp.CTE) if c is not select.find_ancestor(exp.CTE)]
     if ctes:
         probe.set("with_" if "with_" in exp.Select.arg_types else "with", exp.With(expressions=ctes))
     row = con.execute(probe.sql(dialect="duckdb")).fetchone()
-    filled, distinct = row[1:1 + len(looked)], row[1 + len(looked):]
-    out = set()
-    for alias, n, d in zip(looked, filled, distinct):
-        if n > d:   # unless the table simply holds identical rows of its own
-            table = exp.to_identifier(sources[alias], quoted=True).sql(dialect="duckdb")
-            total, unique = con.execute(f"SELECT COUNT(*), COUNT(DISTINCT t) FROM {table} AS t").fetchone()
-            if total == unique:
-                out.add(alias)
-    return out
+    return {alias for alias, n, d in zip(looked, row[:len(looked)], row[len(looked):]) if n > d}
 
 
 def _is_row_count(node: exp.Expression) -> bool:
@@ -161,9 +153,8 @@ def repeat_problem(con: duckdb.DuckDBPyConnection, sql: str) -> str:
                 bad = set()
             if bad:
                 one = _entity(sources[sorted(bad)[0]])
-                others = sorted(once) or sorted({_entity(t) for a, t in sources.items() if a not in bad})
-                return (f"This join repeats {one} rows: one {one} can match several "
-                        f"{' or '.join(others)} rows, so '{name or node.sql()}' counts the same {one} more than "
+                why = f": one {one} can match several {' or '.join(sorted(once))} rows" if once else ""
+                return (f"This join repeats {one} rows{why}. So '{name or node.sql()}' counts the same {one} more than "
                         f"once. Count each one once with COUNT(DISTINCT its id), or first reduce the other table to one row "
                         f"per {one} in a WITH step, then join. For a split by a group in another table, breakdown_by does "
                         "this for you.")

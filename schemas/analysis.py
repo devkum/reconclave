@@ -179,6 +179,7 @@ class CauseVerdict(BaseModel):
     evidence: list[str] = Field(default_factory=list, description="The ids of the tool results that show it, e.g. ['t3'].")
     explains_pct: float | None = Field(default=None, description="Leave this empty: code looks it up.")
     only_its_size: bool = Field(default=False, description="Leave this out: code works it out.")
+    measured_on: str = Field(default="", description="Leave this out: code fills it in.")
 
 
 class AnalysisResult(BaseModel):

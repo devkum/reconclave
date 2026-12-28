@@ -564,7 +564,9 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Why:** the same measurement was called ruled out, explains little and not measured in three runs. São Paulo's
   sellers "explain" 44% of the drop only because they hold most of the orders; their scores fell like everyone's.
   Charts and tables of the scan leave such groups out too.
-- **Limit:** the lines are a judgement. Between 25% and 50%, runs can still differ.
+  The table names the group behind each percentage. When Claude tested a cause only with a query of its own, code
+  gives it no percentage: São Paulo's share says nothing about "new sellers scored lower".
+- **Limit:** the lines are a judgement. Between 25% and 50%, or without a measured share, runs can still differ.
 
 
 ## Cost controls
