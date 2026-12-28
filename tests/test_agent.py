@@ -21,6 +21,7 @@ PLAN = AnalysisPlan.model_validate({
     "question": "How did revenue change from 2026-10 to 2026-11, and which cities drove it?",
     "steps": [{"step": "Size the change", "tool": "compare_periods"},
               {"step": "Split it by city", "tool": "breakdown_by"}],
+    "metric": "revenue", "period_a": "2026-10", "period_b": "2026-11",
 })
 COMPARE = {"metric": "revenue", "period_a": "2026-10", "period_b": "2026-11"}
 BY_CITY = {**COMPARE, "dimension": "city"}

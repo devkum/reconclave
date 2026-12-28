@@ -23,7 +23,7 @@ from collections import Counter
 
 from core.events import clear_events
 from core.formatting import even_decimals, format_change, format_period, format_value
-from core.naming import label, words
+from core.naming import filter_words, label, words
 from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, PossibleCause
 from schemas.context import DatasetContext
 from tools.base import ToolResult
@@ -50,13 +50,18 @@ def fact_lines(facts: dict, context: DatasetContext) -> list[str]:
     change, usual = facts["pct_change"], facts["usual_move_pct"]
     values = [facts["value_a"], facts["value_b"]]
     before, after = even_decimals(values, [format_value(v, unit(name)) for v in values])
-    size = (f"{label(name)} went from {before} in {a} to {after} in {b}"
+    part = f" ({filter_words(facts['filter'])})" if facts.get("filter") else ""
+    size = (f"{label(name)}{part} went from {before} in {a} to {after} in {b}"
             + (f" ({format_change(change, 'percent')})." if change is not None else "."))
     if change is not None and usual is not None:
         normal = format_value(usual, "percent")
         size += (f" That is no more than its usual monthly move ({normal})." if abs(change) <= usual else
                  f" It usually moves about {normal} from one month to the next.")
     lines = [size]
+    if "all_a" in facts:   # more late orders, or just more orders?
+        lines.append(f"Its share of the total went from {format_value(facts['share_of_all_a_pct'], 'percent')} to "
+                     f"{format_value(facts['share_of_all_b_pct'], 'percent')}. The total, {words(name)}, moved "
+                     f"{format_change(100 * (facts['all_b'] / facts['all_a'] - 1), 'percent')}.")
     for d in facts["unusual_days"]:
         lines.append(f"{format_period(d['day'], 'date')} was unusual: {d['rows']:,} {words(facts['table'])} instead of "
                      f"about {d['typical']:,.0f} on that weekday.")
@@ -183,7 +188,7 @@ def whole_scans(results: dict[str, ToolResult]) -> list[ToolResult]:
 def whole_change(results: dict[str, ToolResult], plan: AnalysisPlan) -> list[ToolResult]:
     """The results that split the whole change the question is about: same metric, periods and part."""
     scan = next(iter(sorted(whole_scans(results), key=lambda r: bool(r.args.get("filters")))), None)
-    part = (scan.args.get("filters") if scan else None) or None
+    part = (scan.args.get("filters") if scan else plan.filters) or None
     target = (tuple(scan.args.get(k) for k in ("metric", "period_a", "period_b")) if scan else
               (plan.metric, plan.period_a, plan.period_b) if plan.metric else None)
     return [r for r in results.values() if target and not r.error and (r.args.get("filters") or None) == part

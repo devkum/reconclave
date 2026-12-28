@@ -172,7 +172,7 @@ def propose_plan(question: str, context: DatasetContext, llm, model: str, db_pat
         prompt += f"\n\nThe reviewer gave this feedback on an earlier plan. Follow it:\n{feedback}"
     plan = llm.ask(stage="analysis_plan", system=load_prompt("analysis_plan"), prompt=prompt,
                    output_schema=AnalysisPlan, model=model)
-    plan.analyst_notes, plan.possible_causes, plan.facts = "", [], []   # your box, and two that are filled in below
+    plan.analyst_notes, plan.possible_causes, plan.facts, plan.facts_problem = "", [], [], ""   # your box, and what is filled in below
     complete_plan(plan, context)
     if plan.question_type == "driver":
         propose_causes(plan, context, business, llm, model, db_path, feedback, logger)
