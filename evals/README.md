@@ -34,6 +34,15 @@ python -m evals.scorecard           # after marking by hand: the final score
 
 Each round is kept in `runs/evals/<round>/`. Read `marking_sheet.html`, write y or n in `hand_marks.csv` (Excel opens it), then run the last command.
 
+## Results so far
+
+| Round | What was asked | Runs passed |
+|---|---|---|
+| First, 28 December 2026 | All 8 questions, twice. Five were fresh | 12 of 16 (fresh 7 of 10, practice 5 of 6), five results marked by a person |
+| Retest after the fixes, same day | Flights, channels and the strike twice; repeat customers and lost accounts once | 6 of 8, by the marker only |
+
+The retest is no fresh score: most of its questions had led to the fixes. Two of its marks look wrong when read by a person, one each way: an answer that says 200 lost accounts was failed, and a flights answer with a wrong table in an extra finding was passed.
+
 ## When to run it, and what to fix
 
 - Run it after changing the prompts, the tools, the checks or the model. Changes to looks don't need it.

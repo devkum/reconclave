@@ -130,6 +130,22 @@ One clean, consulting-style look across all three: action titles that state the 
 - **Nothing hard-coded to one industry.** Demos: e-commerce (planted November revenue drop) and SaaS (planted MRR drop). Also run on the public Olist dataset (~100k real orders).
 - **Cost controls:** Haiku by default, Sonnet with one switch; $1 budget cap per run (nudge at 80%) and a cost meter by stage; prompt caching and trimmed tool results; a tool-call limit that grows with the plan (6 to 30), with Continue if more is needed.
 
+## How well it answers
+
+An exam with known answers ([evals](evals/README.md)): 8 questions from 5 fields, each asked twice on Haiku, for $0.39.
+
+| | Runs passed |
+|---|---|
+| **Fresh questions** (5), never used to tune the app | **7 of 10** |
+| Practice questions (3) | 5 of 6 |
+| **All** | **12 of 16** |
+
+A run passes only if the answer is right, the key numbers are there, and it is as sure as the data allows. A second Claude marked the answers (11 of 16) and a person's marks replaced five of its results.
+
+The failed answers led to general fixes ([D73 to D79](docs/DECISIONS.md#what-the-first-round-of-the-evals-changed)). Three questions had failed, 2 of 6 runs passing; asked again, 5 of 6 did. That shows the fixes work where they were needed. It is not a new score for questions the app has never seen.
+
+**Known limit.** Every number is traced to a query, but Claude can still write a wrong query. In one retest answer the main result was right, while an extra table counted the 8th and 9th of every month instead of only February. "Question this" is there to check such a finding.
+
 ## Quick start
 
 ```bash
