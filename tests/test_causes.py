@@ -526,6 +526,10 @@ def test_an_event_that_hits_what_is_under_way(tmp_path):
     assert (event["from"], event["to"]) == ("2026-05-21", "2026-05-31")
     assert event["rows"] < 0.1 * event["typical"]
     assert event["share_of_period_b_pct"] > 90 and event["started_before_ended_after_b"] > 5 * event["started_before_ended_after_a"]
+    shown = finding_tables(finding([(event["rows"], "t1")], "Deliveries stopped."), {"t1": scan}, context)
+    assert [t.title for t in shown] == ["Unusually quiet or busy days"]
+    assert "31 May 2026" in [row[2] for row in shown[0].rows]
+    assert shown[0].header[3] == "Orders" and "Months by" not in shown[0].note
     assert scan.summary["share_of_all_b_pct"] > 2 * scan.summary["share_of_all_a_pct"]
     with duckdb.connect(str(path), read_only=True) as con:
         assert "Counted by arrived, 21 May 2026 to 31 May 2026 had unusually few orders" in " ".join(fact_lines(change_facts(con, context, **may), context))

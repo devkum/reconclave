@@ -16,7 +16,7 @@ from pathlib import Path
 
 from core import database
 from core.formatting import even_decimals, format_value
-from core.naming import filter_words, words
+from core.naming import value_text, words
 from schemas.context import DatasetContext
 from tools.base import pct_change, resolve_table, table_date
 from tools.registry import run_tool
@@ -76,12 +76,12 @@ def part_cards(context, metric: str, only: dict, a: str, b: str, db_path, logger
     m, s = context.metric(metric), result.summary
     if result.error or m is None or s.get("share_of_all_a_pct") is None:
         return []
-    part = filter_words(s["filter"])
+    part = ", ".join(value_text(v) for values in only.values() for v in (values if isinstance(values, list) else [values]))
     x, y = s["share_of_all_a_pct"], s["share_of_all_b_pct"]
     card = lambda name, unit, before, after, change: KPI(metric=name, description=m.description, unit=unit, period_a=a, period_b=b,
                                                          value_a=before, value_b=after, pct_change=change, sql=result.sql)
-    return [card(f"{words(metric)} ({part})", m.unit, s["value_a"], s["value_b"], s["pct_change"]),
-            card(f"share of {words(metric)} ({part})", "percent", x, y, pct_change(x, y))]
+    return [card(f"{part}: {words(metric)}", m.unit, s["value_a"], s["value_b"], s["pct_change"]),
+            card(f"{part}: share of {words(metric)}", "percent", x, y, pct_change(x, y))]
 
 
 def kpi_cards(context: DatasetContext, db_path: Path | None = None, logger=None,
