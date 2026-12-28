@@ -199,10 +199,31 @@ def splits_of(cause: PossibleCause | None, results: dict[str, ToolResult], plan:
     return [n for n in dict.fromkeys(names) if n.lower() in scanned]
 
 
+def may_infer(verdict: CauseVerdict, cause: PossibleCause | None, results: dict[str, ToolResult]) -> bool:
+    """
+    May a scanned split stand for a cause that names no group? Not when Claude tested it with a query of its own: "new
+    sellers scored lower" is about the age of a seller, and the share of sellers in São Paulo says nothing about it.
+    """
+    return cause is not None and cause.testable and not any(e in results and results[e].tool == "run_sql" for e in verdict.evidence)
+
+
+def measured_on(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult]) -> str:
+    """The group a cause's share belongs to ('Late', 'SP', 'unusual_days'), so a percentage never stands without its owner."""
+    column, _, value = (x.strip().strip("'\"") for x in verdict.group.partition("="))
+    if value:
+        return value
+    wanted = [column.split(".")[-1]] if column else splits_of(cause_of(verdict, plan), results, plan)
+    for r in whole_change(results, plan):
+        for name, best in r.summary.get("best_group_per_split", {}).items():
+            if any(same(name, w) for w in wanted):
+                return str(best["group"])
+    return wanted[0] if wanted else ""
+
+
 def measured_share(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult]) -> float | None:
     """How much of the change this cause explains according to the tool results, 0 to 100, or None if nothing measured it."""
     cause, group = cause_of(verdict, plan), verdict.group.strip()
-    if not group and cause is not None and cause.testable and len(splits := splits_of(cause, results, plan)) == 1:
+    if not group and may_infer(verdict, cause, results) and len(splits := splits_of(cause, results, plan)) == 1:
         group = splits[0]   # it names no group, but its test needs exactly one split that was scanned
     if not group:
         return None
@@ -287,6 +308,7 @@ def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[st
     for v in result.causes:
         v.explains_pct = share = measured_share(v, plan, results)
         v.only_its_size = only_its_size(v, plan, results, share)
+        v.measured_on = measured_on(v, plan, results) if share is not None else ""
         new = fair_verdict(v.verdict, share, v.only_its_size)
         if new != v.verdict:
             changed.append(f"{v.cause}: {v.verdict} -> {new}")

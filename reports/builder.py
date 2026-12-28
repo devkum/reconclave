@@ -26,7 +26,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers, unit_from_label
-from core.naming import learn
+from core.naming import learn, value_text
 from core.writing import short, short_check
 from dashboard.tables import finding_tables, humanize, tables_html
 from dashboard.charts import build_figure, chart_rows, plotly_config, unit_for
@@ -59,12 +59,17 @@ CAUSE_WORDS = {"supported": "Supported", "minor": "Happened, but explains little
                "ruled_out": "Ruled out", "cant_tell": "Can't be tested with this data"}
 
 
+def owner(c) -> str:
+    """Whose percentage it is: 'Late', or 'SP, by its size' for a big group that moved like all the others."""
+    return (value_text(c.measured_on) if c.measured_on != "unusual_days" else "unusual days") + (", by its size" if c.only_its_size else "")
+
+
 def cause_rows(run) -> list[dict]:
     """The possible causes and what became of each, supported ones first."""
     order = list(CAUSE_WORDS)
     return [{"cause": c.cause, "verdict": CAUSE_WORDS[c.verdict],
              "explains": "" if c.explains_pct is None else
-             format_value(c.explains_pct, "share") + (" (its size)" if c.only_its_size else ""),
+             f"{format_value(c.explains_pct, 'share')} ({owner(c)})",
              "reason": c.reason, "sources": ", ".join(c.evidence)}
             for c in sorted(run.result.causes, key=lambda c: (order.index(c.verdict), -(c.explains_pct or 0)))]
 

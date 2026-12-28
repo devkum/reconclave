@@ -26,6 +26,7 @@ from core.semantic_checks import check_context
 from dashboard.charts import build_figure, chart_rows, default_spec
 from dashboard.stats_tables import groups_table
 from dashboard.tables import finding_tables, shown_columns
+from reports.builder import cause_rows
 from reports.slides import excel_format
 from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, Finding, PossibleCause
 from schemas.context import DatasetContext
@@ -279,6 +280,12 @@ def test_supported_needs_a_measured_effect(shop):
     settle_verdicts(result, plan, results)
     assert [c.verdict for c in result.causes] == ["supported", "ruled_out", "not_measured", "ruled_out"]
     assert result.causes[0].explains_pct == 100
+    assert cause_rows(SimpleNamespace(result=result))[0]["explains"] == "100% (Late)"
+    own = {**results, "t4": run(shop, "run_sql", title="By buyer", sql="SELECT COUNT(*) AS orders FROM orders")}
+    by_columns = plan.model_copy(update={"possible_causes": [PossibleCause(cause="New buyers", columns=["customers.state"], expect="x")]})
+    for evidence, found in ((["t1"], True), (["t1", "t4"], False)):     # tested by its own query: no other group's share
+        v = verdict("", "minor", 1).model_copy(update={"evidence": evidence})
+        assert (measured_share(v, by_columns, own) is not None) is found
 
 
 def test_a_finding_by_another_date_goes_back(shop):
@@ -432,6 +439,10 @@ def test_a_join_that_repeats_rows_goes_back(shop, tmp_path):
     wrong = ask(f"SELECT p.method, COUNT(*) AS late_orders {join} GROUP BY 1")
     assert "counts the same order more than once" in wrong.error and wrong.free_retry
     assert "more than once" in ask(f"SELECT AVG(r.score) AS score {join} JOIN reviews r ON r.order_id = o.order_id").error
+    with duckdb.connect(str(path)) as con:
+        con.execute("DELETE FROM clean_reviews WHERE order_id IN ('O1', 'O2', 'O3')")
+    left = "FROM orders o LEFT JOIN reviews r ON r.order_id = o.order_id"      # orders without a review repeat nothing
+    assert ask(f"SELECT COUNT(o.order_id) AS orders, AVG(r.score) AS score {left}").error == ""
     for fine in (f"SELECT COUNT(DISTINCT o.order_id) AS orders {join}", f"SELECT COUNT(*) AS payments, SUM(p.amount) AS paid {join}",
                  f"SELECT AVG(CASE WHEN o.delivery_result = 'Late' THEN 1 ELSE 0 END) AS late_share {join}",
                  "WITH one AS (SELECT order_id, MIN(method) AS method FROM payments GROUP BY 1) SELECT one.method, COUNT(*) AS orders "
