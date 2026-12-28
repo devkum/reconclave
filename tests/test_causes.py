@@ -20,7 +20,7 @@ from agents.report_agent import check_draft
 from core import cleaning, database
 from core.causes import check_causes, fact_lines, fair_verdict, measured_share, settle_verdicts
 from core.claims import missing_problem, ranking_problem
-from core.consistency import cause_problems, date_problem, fit_issues, part_problem, unexplained_note
+from core.consistency import cause_problems, date_problem, fit_issues, missed_event, part_problem, unexplained_note
 from core.query_checks import on_clean_tables
 from core.semantic_checks import check_context
 from dashboard.charts import build_figure, chart_rows, default_spec
@@ -525,11 +525,14 @@ def test_an_event_that_hits_what_is_under_way(tmp_path):
     event = next(e for e in scan.summary["unusual_on_other_dates"] if e["date_column"] == "orders.arrived")
     assert (event["from"], event["to"]) == ("2026-05-21", "2026-05-31")
     assert event["rows"] < 0.1 * event["typical"]
-    assert event["share_of_period_b_pct"] > 90 and event["started_before_ended_after_b"] > 5 * event["started_before_ended_after_a"]
+    before, hit, later = event["stages"]
+    assert hit["share_b_pct"] > 3 * hit["share_a_pct"] and later["share_b_pct"] <= later["share_a_pct"] and event["explained_pct"] == 100
+    assert sum(x["value_b"] for x in event["stages"]) == scan.summary["value_b"] and event["rows_in_next_7_days"] > event["typical"]
     shown = finding_tables(finding([(event["rows"], "t1")], "Deliveries stopped."), {"t1": scan}, context)
-    assert [t.title for t in shown] == ["Unusually quiet or busy days"]
-    assert "31 May 2026" in [row[2] for row in shown[0].rows]
-    assert shown[0].header[3] == "Orders" and "Months by" not in shown[0].note
+    assert [t.title for t in shown] == ["Late orders by where they stood on 21 May 2026", "Unusually quiet or busy days"]
+    assert shown[0].header[-1] == "Late share May 2026" and [row[0] for row in shown[0].rows] == ["Finished before", "Under way", "Started later"]
+    assert "31 May 2026" in [row[2] for row in shown[1].rows]
+    assert shown[1].header[3] == "Orders" and "Months by" not in shown[1].note
     assert scan.summary["share_of_all_b_pct"] > 2 * scan.summary["share_of_all_a_pct"]
     with duckdb.connect(str(path), read_only=True) as con:
         assert "Counted by arrived, 21 May 2026 to 31 May 2026 had unusually few orders" in " ".join(fact_lines(change_facts(con, context, **may), context))
@@ -538,13 +541,30 @@ def test_an_event_that_hits_what_is_under_way(tmp_path):
     plan = AnalysisPlan.model_validate({**WHY, "possible_causes": [cause("Truckers went on strike.", columns=["orders.ordered_at", "orders.arrived"])]})
     ask = lambda column: run_tool("run_sql", {"title": "Late orders", "sql": (
         f"SELECT COUNT(*) AS late_orders FROM orders WHERE delivery_result = 'Late' AND {column} >= DATE '2026-05-21'")}, context, path)
-    results = {"t1": scan, "t2": ask("ordered_at"), "t3": ask("arrived")}
+    queries = {"t2": ask("ordered_at"), "t3": ask("arrived")}
+    strike = lambda **v: AnalysisResult.model_validate(answer(causes=[CauseVerdict(number=1, cause="Strike", reason="r", **v).model_dump()]))
     for evidence, stands in (("t2", False), ("t3", True)):
-        result = AnalysisResult.model_validate(answer(causes=[CauseVerdict(number=1, cause="Strike", verdict="ruled_out", reason="r",
-                                                                         evidence=[evidence]).model_dump()]))
-        assert any("already under way" in p for p in cause_problems(result, plan, results, context)) is not stands
-        settle_verdicts(result, plan, results, context)
+        result = strike(verdict="ruled_out", evidence=[evidence])
+        assert any("already under way" in p for p in cause_problems(result, plan, queries, context)) is not stands
+        settle_verdicts(result, plan, queries, context)
         assert result.causes[0].verdict == ("ruled_out" if stands else "not_measured")
+
+    # What arrived during the strike can't rule it out either, once the scan has tested it: the held-up orders arrive later.
+    results = {"t1": scan, **queries}
+    result = strike(verdict="ruled_out", evidence=["t3"])
+    assert "Of the orders under way on 21 May 2026" in cause_problems(result, plan, results, context)[0]
+    settle_verdicts(result, plan, results, context)
+    assert result.causes[0].verdict == "not_measured"
+    named = strike(verdict="supported", evidence=["t1"], group="under_way")
+    assert not cause_problems(named, plan, results, context)
+    settle_verdicts(named, plan, results, context)
+    assert (named.causes[0].verdict, named.causes[0].explains_pct, named.causes[0].measured_on) == ("supported", 100, "under way on 21 May 2026")
+
+    # An event behind most of the change is never left out: Claude hears of it once, then code writes the note.
+    missed, note = missed_event(named, plan, results)
+    assert "no finding mentions" in missed and note.startswith("Not covered by the findings. Counted by arrived, there were only")
+    named.findings = [finding([(event["rows"], "t1")], "Deliveries stopped.", "likely")]
+    assert missed_event(named, plan, results) == ("", "")
 
 
 def test_not_in_the_data_is_looked_up():

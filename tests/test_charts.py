@@ -150,6 +150,8 @@ def test_a_chart_of_part_of_the_data_says_which_part(tiny_db, tiny_context):
     assert default_spec(1, "t1", r).title.endswith("(city Pune)")
     r.args["filters"] = {"delivery_result": "Late"}
     assert title_with_filter("Orders peaked in late November", r) != "Orders peaked in late November"
+    r.args["metric"] = "order_count"
+    assert title_with_filter("São Paulo drives the rise in late orders", r) == "São Paulo drives the rise in late orders"
     r.args["filters"] = {"city": "Pune"}
     assert title_with_filter("Orders in Pune jumped", r) == "Orders in Pune jumped"     # already said
 

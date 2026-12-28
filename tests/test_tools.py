@@ -196,3 +196,11 @@ def test_turning_points_leave_out_a_part_covered_last_week():
     rows.append({"period": "w5", "value": 10.0, "row_count": 10})   # a week with one day of data
     tp = turning_points(rows)
     assert tp["partial_periods_left_out"] == ["w5"] and tp["low_value"] == 100.0
+
+
+def test_a_group_that_is_only_big_is_not_the_driver(tiny_db, tiny_context, monkeypatch):
+    """Delhi's rise is the largest because Delhi is large: it grew less than the total did. Pune more than doubled."""
+    rows = [{"segment": s, "value_a": a, "value_b": b, "rows_a": 50, "rows_b": 50} for s, a, b in (("Delhi", 1000, 1400), ("Pune", 100, 250))]
+    monkeypatch.setattr("tools.generic._segments", lambda *a, **k: (rows, "", [], "2026-10", "2026-11"))
+    r = run("breakdown_by", tiny_context, tiny_db, metric="revenue", dimension="city", period_a="2026-10", period_b="2026-11")
+    assert r.summary["large_effect_only_by_size"] == ["Delhi"] and "Delhi moved no more than the total" in r.note

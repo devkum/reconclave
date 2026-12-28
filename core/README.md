@@ -19,6 +19,7 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | `unique_counts.py` | Counts again where a total may include the same account, customer or order twice |
 | `consistency.py` | Checks that a finding's parts add up, share one date, and that the main cause explains enough |
 | `causes.py` | Checks the list of possible causes, and turns what each one explains into its verdict |
+| `events.py` | Makes sure an event that explains most of a change (deliveries that stop for a week) is not left out |
 | `claims.py` | Looks up claims without a number: "fell most" and "not in the data" |
 | `query_checks.py` | Points Claude's own queries at the cleaned tables, and refuses joins that count something twice |
 | `stats.py` | The statistics behind the statistical lens (no extra libraries) |

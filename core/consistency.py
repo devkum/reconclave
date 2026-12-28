@@ -27,7 +27,8 @@ from sqlglot import exp
 
 import config
 from core.claims import missing_problem, ranking_problem
-from core.causes import measured_share, only_its_size, untested_dates, verdict_problem
+from core.causes import event_against, measured_share, only_its_size, untested_dates, verdict_problem, whole_scans
+from core.events import clear_events, event_note, event_problem, event_sentence, part_name
 from core.provenance import is_plain_number, show
 from schemas.analysis import AnalysisPlan, AnalysisResult, Finding, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -114,8 +115,9 @@ def date_problem(finding: Finding, results: dict[str, ToolResult], context: Data
         used = [sql_dates(str(r.args.get("sql", "")), context) for r in own.values()]
         if all(dates and settled.split(".")[1].lower() not in dates for _, dates in used):
             return (f"The plan settles that rows are counted by {settled}, but this finding counts them by "
-                    f"{', '.join(sorted(set().union(*(d for _, d in used))))}. That answers another question. Drop the finding, or "
-                    "use the plan's date.")
+                    f"{', '.join(sorted(set().union(*(d for _, d in used))))}. That answers another question: it holds other rows. Keep "
+                    f"the rows of the two periods by {settled}, and split those by the other date. For an event, find_causes "
+                    "already did that: cite the stages in unusual_on_other_dates. Otherwise drop the finding.")
     for tool_id, r in own.items():
         by, metric = r.summary.get("dated_by"), context.metric(str(r.args.get("metric") or ""))
         if not by or metric is None:
@@ -134,14 +136,10 @@ def date_problem(finding: Finding, results: dict[str, ToolResult], context: Data
 # What is left to explain, and the causes in the plan
 # ---------------------------------------------------------------------------
 
-def scans(results: dict[str, ToolResult]) -> list[ToolResult]:
-    """The cause scans of the whole change (a scan inside one group says nothing about the total)."""
-    return [r for r in results.values() if r.tool == "find_causes" and not r.error and not r.args.get("filters")]
-
-
 def best_explained(results: dict[str, ToolResult]) -> float | None:
     """How much of the change the strongest group explains, in %. None if nothing was scanned."""
-    found = [r.summary.get("top_explained_pct") for r in scans(results)]
+    scans = whole_scans(results)
+    found = [r.summary.get("top_explained_pct") for r in scans] + [e["explained_pct"] for _, e in clear_events(scans)]
     return max((f for f in found if f is not None), default=None)
 
 
@@ -194,13 +192,27 @@ def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str
     for v in result.causes:   # the ones Claude found along the way too
         share = measured_share(v, plan, results)
         problem = verdict_problem(v, share, only_its_size(v, plan, results, share))
-        if problem:
+        if against := event_against(v, plan, results):
+            r, event = against
+            problems.append(f"The cause '{v.cause}' is '{v.verdict}', but its own date shows an event. {event_sentence(event, part_name(r))} "
+                            f"That accounts for {event['explained_pct']:g}% of the change. Rows held up by an event finish later, often "
+                            "after the period, so what finished during the event can't rule it out. If this cause would do that, use "
+                            "'supported' with the group 'under_way'; if it is something else, use 'not_measured'.")
+        elif problem:
             problems.append(f"The cause '{v.cause}' {problem}")
         elif share is None and (dates := untested_dates(v, plan, results, context)):
             problems.append(f"The cause '{v.cause}' is 'ruled_out', but its test needs {' or '.join(dates)}, and no result in its "
                             "evidence looks at that. An event also hits what was already under way: check by that date, "
                             "including rows that started earlier, or use 'not_measured'.")
     return problems
+
+
+def missed_event(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> tuple[str, str]:
+    """(what to send back to Claude, the data note if it stays) when the findings leave out an event behind most of the change."""
+    if plan.question_type != "driver":
+        return "", ""
+    scans = whole_scans(results)
+    return event_problem(result, scans), event_note(result, scans)
 
 
 def unexplained_note(results: dict[str, ToolResult]) -> str:

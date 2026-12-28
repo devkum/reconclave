@@ -17,8 +17,11 @@ Analogy: a detective may suspect anyone, but the file needs a motive that can be
 alibi or a fingerprint before a name goes in the report.
 """
 
+import json
 import re
+from collections import Counter
 
+from core.events import clear_events
 from core.formatting import even_decimals, format_change, format_period, format_value
 from core.naming import label, words
 from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, PossibleCause
@@ -31,6 +34,7 @@ FAIR_SHARE_PCT = 25      # a cause that explains less than this is not "supporte
 NO_SHARE_PCT = 10        # a cause that explains less than this is ruled out: the number moved the same without it
 CLEAR_SHARE_PCT = 50     # a cause that explains more than this can't be waved away
 MANY_FACTS = 8
+UNDER_WAY = "under_way"   # the group that stands for an event: the rows on their way when it began
 CODE_NAME = re.compile(r"\b[A-Za-z]\w*\.[A-Za-z]\w*\b|\b\w*[A-Za-z0-9]_\w+\b")   # orders.city, delivery_result
 
 
@@ -156,12 +160,33 @@ def same(a, b) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
 
 
+def common_filters(results: dict[str, ToolResult], metric: str) -> dict | None:
+    """The one filter most tool calls on a metric share ("late orders"), when the question is about a part of it."""
+    calls = [r for r in results.values() if r.args.get("metric") == metric and not r.error]
+    used = Counter(json.dumps(r.args["filters"], sort_keys=True) for r in calls if r.args.get("filters"))
+    if not used:
+        return None
+    filters, n = used.most_common(1)[0]
+    return json.loads(filters) if 2 * n > len(calls) else None
+
+
+def whole_scans(results: dict[str, ToolResult]) -> list[ToolResult]:
+    """
+    The cause scans of the change the question is about. A scan with a filter only counts when the question itself is about
+    that part ("why did late orders rise?"): a look inside one city says nothing about the total.
+    """
+    found = [r for r in results.values() if r.tool == "find_causes" and not r.error]
+    return [r for r in found if not r.args.get("filters") or
+            r.args["filters"] == common_filters(results, r.args.get("metric", ""))]
+
+
 def whole_change(results: dict[str, ToolResult], plan: AnalysisPlan) -> list[ToolResult]:
-    """The results that split the whole change the question is about: same metric and periods, and no filter."""
-    scan = next((r for r in results.values() if r.tool == "find_causes" and not r.error and not r.args.get("filters")), None)
+    """The results that split the whole change the question is about: same metric, periods and part."""
+    scan = next(iter(sorted(whole_scans(results), key=lambda r: bool(r.args.get("filters")))), None)
+    part = (scan.args.get("filters") if scan else None) or None
     target = (tuple(scan.args.get(k) for k in ("metric", "period_a", "period_b")) if scan else
               (plan.metric, plan.period_a, plan.period_b) if plan.metric else None)
-    return [r for r in results.values() if target and not r.error and not r.args.get("filters")
+    return [r for r in results.values() if target and not r.error and (r.args.get("filters") or None) == part
             and (r.args.get("metric") or r.args.get("total_metric"), r.args.get("period_a"), r.args.get("period_b")) == target]
 
 
@@ -169,6 +194,8 @@ def share_in(r: ToolResult, column: str, value: str | None, about: set[str]) -> 
     """How much of the change one result gives to a group, in % of the change. None if the group isn't in it."""
     part = lambda effect, total: 100 * effect / total if effect is not None and total else None
     if r.tool == "find_causes":
+        if value is None and same(column, UNDER_WAY):
+            return max((e["explained_pct"] for e in r.summary.get("unusual_on_other_dates", []) if "explained_pct" in e), default=None)
         if value is None and same(column, "unusual_days"):
             rows = [x for x in r.rows if x["factor"] == "unusual_days"]
         elif value is not None:
@@ -217,6 +244,8 @@ def measured_on(verdict: CauseVerdict, plan: AnalysisPlan, results: dict[str, To
     column, _, value = (x.strip().strip("'\"") for x in verdict.group.partition("="))
     if value:
         return value
+    if same(column, UNDER_WAY) and (events := clear_events(whole_scans(results))):
+        return f"under way on {format_period(events[0][1]['from'], 'date')}"
     wanted = [column.split(".")[-1]] if column else splits_of(cause_of(verdict, plan), results, plan)
     for r in whole_change(results, plan):
         for name, best in r.summary.get("best_group_per_split", {}).items():
@@ -279,7 +308,8 @@ def verdict_problem(v: CauseVerdict, share: float | None, by_size: bool = False)
                 "from find_causes, mix_vs_rate, breakdown_by or decompose_metric without filters, or use 'not_measured'.")
     if v.verdict in ("minor", "ruled_out") and share is not None and share >= CLEAR_SHARE_PCT and not by_size:
         return (f"is '{v.verdict}', but leaving out {group} takes away {share:g}% of the change. If {group} "
-                "is this cause, look again. If it only happened at the same time, empty `group` and use 'not_measured'.")
+                "is this cause, look again. If the cause is about another group, name that one in `group` ('column = value'). If it only "
+                "happened at the same time, empty `group` and use 'not_measured'.")
     if fair == v.verdict:
         return ""
     if by_size:
@@ -320,6 +350,17 @@ def untested_dates(v: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolR
     return [] if any(c.split(".")[-1].lower() in looked for c in needed) else needed
 
 
+def event_against(v: CauseVerdict, plan: AnalysisPlan, results: dict[str, ToolResult]) -> tuple[ToolResult, dict] | None:
+    """
+    The event that stands against this verdict: the cause is waved away, its test needs a date, and by that date something
+    happened that explains most of the change. The strike may have the wrong name, but it can't be "ruled out".
+    """
+    cause = cause_of(v, plan)
+    if cause is None or v.verdict not in ("ruled_out", "minor", "cant_tell"):
+        return None
+    return next(((r, e) for r, e in clear_events(whole_scans(results)) if e["date_column"] in cause.columns), None)
+
+
 def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult],
                     context: DatasetContext | None = None) -> list[str]:
     """
@@ -328,11 +369,16 @@ def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[st
     """
     changed = []
     for v in result.causes:
-        v.explains_pct = share = measured_share(v, plan, results)
+        share = measured_share(v, plan, results)
+        if not v.group.strip() and v.verdict in ("ruled_out", "minor") and (share or 0) >= CLEAR_SHARE_PCT:
+            share = None   # São Paulo's share says nothing against "more orders to distant states"
+        v.explains_pct = share
         v.only_its_size = only_its_size(v, plan, results, share)
         v.measured_on = measured_on(v, plan, results) if share is not None else ""
         new = fair_verdict(v.verdict, share, v.only_its_size)
         if new == "ruled_out" and untested_dates(v, plan, results, context):
+            new = "not_measured"
+        if event_against(v, plan, results):
             new = "not_measured"
         if new in ("not_measured", "cant_tell"):   # no percentage beside "effect not measured"
             v.explains_pct, v.only_its_size, v.measured_on = None, False, ""

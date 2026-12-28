@@ -198,10 +198,13 @@ def cause_parts(r: ToolResult, cited: list[float]) -> list:
         return []
     s = r.summary
     parts = [(groups_table, r.rows), (metrics_table, s.get("other_metrics") or []), (days_table, s.get("unusual_days") or []),
-             (dates_table, s.get("unusual_on_other_dates") or [])]
+             (dates_table, [{k: v for k, v in e.items() if k != "stages"} for e in s.get("unusual_on_other_dates") or []]),
+             (stages_table, [x for e in staged_events(r) for x in e["stages"]])]
     overall = numbers_in({k: v for k, v in s.items() if not isinstance(v, list)})
     special = [v for v in cited if not any(close_enough(v, o) for o in overall)]
     used = [make for make, rows in parts if rows and any(close_enough(v, n) for v in special for n in numbers_in(rows))]
+    if stages_table in used:   # the test first: a slide has room for one table; the event it tests goes under it
+        return [stages_table, dates_table]
     return used[:2] or ([groups_table] if r.rows else [])
 
 
@@ -215,6 +218,30 @@ def dates_table(cid: str, r: ToolResult, context):
     counted = label(words(tables.pop())) if len(tables) == 1 else "Rows"
     return SummaryTable(title=OTHER_DATES, header=["Counted by", "From", "To", counted, "Normally"], rows=rows,
                         numeric=[False, False, False, True, True], sources=[cid], note="The data shows that something happened, not what.")
+
+
+def staged_events(r: ToolResult) -> list[dict]:
+    """The events that were tested, strongest first."""
+    events = [e for e in r.summary.get("unusual_on_other_dates") or [] if e.get("stages")]
+    return sorted(events, key=lambda e: e.get("explained_pct") or 0, reverse=True)
+
+
+def stages_table(cid: str, r: ToolResult, context):
+    """The test of an event: the rows that were finished, under way or not yet started when it began, in both periods."""
+    from dashboard.tables import SummaryTable
+    event = staged_events(r)[0]
+    a, b = _p(r.summary.get("period_a")), _p(r.summary.get("period_b"))
+    before, began = (format_period(d, "date") for d in event["cut_at"])
+    what = words(event["date_column"].split(".")[0])
+    part = value_text(" or ".join(str(v) for f in (r.args.get("filters") or {}).values() for v in (f if isinstance(f, (list, tuple)) else [f])))
+    shares = "share_b_pct" in event["stages"][0]
+    header = [f"{label(what)} on that day", a, b] + ([f"{part} share {a}", f"{part} share {b}"] if shares else [])
+    rows = [[x["stage"], format_value(x["value_a"], "count"), format_value(x["value_b"], "count")]
+            + ([format_value(x["share_a_pct"], "percent"), format_value(x["share_b_pct"], "percent")] if shares else [])
+            for x in event["stages"]]
+    return SummaryTable(title=f"{part + ' ' if part else ''}{what} by where they stood on {began}", header=header, rows=rows,
+                        numeric=[False] + [True] * (len(header) - 1), sources=[cid],
+                        note=f"{a} is cut on {before}, the same day of the month.")
 
 
 def mix_driver(r: ToolResult, unit: str) -> str:

@@ -11,5 +11,5 @@ For each finding, pick at most one chart:
    - bar: rankings and comparisons. For a comparison or snapshot question, rank segments by their latest value (breakdown_by: x = segment, y = value_b; top_n: x = segment, y = value). Code sorts the bars biggest first and highlights the leader. For two periods, compare_periods with x = period, y = value.
    - line: a value over time (trend results, x = period, y = value). Code marks the biggest move.
    - table: only when no chart makes the point clearer.
-4. Write the title as the finding's point in plain words, like a newspaper headline, without numbers ("Pune explains the whole decline", not "Revenue by city"). When the result covers only a part of the data (args has filters), the title says which part.
+4. Write the title as the finding's point in plain words, like a newspaper headline, without numbers ("Pune explains the whole decline", not "Revenue by city"). When the result covers only a part of the data (args has filters), the title says which part. Claim only what this one result shows: a chart of late orders can't say that "total orders held steady".
 5. Skip a finding when no cited result can show it (for example, a "not established" finding).

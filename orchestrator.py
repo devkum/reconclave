@@ -35,7 +35,6 @@ Charts and the report:
 """
 
 import shutil
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +44,7 @@ from agents.report_agent import ReportNumber
 from agents.quality_agent import explain_issues
 from agents.semantic_agent import propose_context
 from agents.transform_agent import propose_cleaning
+from core.causes import common_filters
 from core.claims import ranking_problem
 from core import cleaning, database, dq_checks, ingestion
 from core.logger import RunLogger
@@ -428,13 +428,7 @@ def asked_metric(run) -> str:
 
 def asked_part(run) -> dict | None:
     """The one filter most tool calls on the asked metric share ("late orders"), when the question is about a part of it."""
-    from collections import Counter
-    calls = [r for r in run.results_by_id.values() if r.args.get("metric") == asked_metric(run) and not r.error] if run else []
-    used = Counter(json.dumps(r.args["filters"], sort_keys=True) for r in calls if r.args.get("filters"))
-    if not used:
-        return None
-    filters, n = used.most_common(1)[0]
-    return json.loads(filters) if 2 * n > len(calls) else None
+    return common_filters(run.results_by_id, asked_metric(run)) if run else None
 
 
 def propose_charts(state: RunState, llm) -> None:
