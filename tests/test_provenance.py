@@ -146,3 +146,10 @@ def test_a_comma_after_a_number_and_days_of_the_month_are_not_part_of_it():
     assert [w for w, *_ in text_numbers("Of the 441, 181, and 1,234,567 lost")] == ["441", "181", "1,234,567"]
     assert text_numbers("since 24 November, on 1 Nov 2026 and November 5, 2026") == []
     assert [w for w, *_ in text_numbers("from 12 markets, 73 November stoppers")] == ["12", "73"]
+    for days in ("ordering 24 to 26 November scored low", "24-26 Nov 2017", "between 24 and 26 November", "24, 25 and 26 November",
+                 "November 24 to 26", "Black Friday (24 November)", "the peak of 24 November."):
+        assert text_numbers(days) == [], days
+    for text, numbers in (("rose from 4 to 12 November orders", ["4", "12"]), ("12 November orders", ["12"]),
+                          ("In November 45 to 262 orders were late", ["45", "262"]), ("45 to 262 in November", ["45", "262"]),
+                          ("26 to 24 November returns", ["26", "24"]), ("in November 24 to 26% were late", ["24", "26"])):
+        assert [w for w, *_ in text_numbers(text)] == numbers, text

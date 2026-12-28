@@ -322,11 +322,12 @@ def breakdown_by(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
         for r in rows:
             for key in ("weight_a", "weight_b", "contribution_pts", "share_of_losses_pct", "share_of_gains_pct"):
                 r.pop(key, None)
-    count_name = count_metric
+    split_count = bool(count_metric) and not m.additive   # an average has no volume to split off: leave the count out
+    count_name = count_metric = None if split_count else count_metric
     if count_metric:
         cm = get_metric(context, count_metric)
-        if not (m.additive and cm.additive):
-            raise ToolError("count_metric needs an additive total (e.g. revenue) and an additive count (e.g. order_count).")
+        if not cm.additive:
+            raise ToolError(f"count_metric needs a count that adds up, such as order_count. '{count_metric}' doesn't.")
         counts, ran2, _, _, _ = _segments(con, context, cm, dimension, period_a, period_b, fs)
         sql.append(ran2)
         by_seg = {c["segment"]: c for c in counts}
@@ -388,6 +389,8 @@ def breakdown_by(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
             "Segments are ranked by effect_on_total, what each did to the overall value; those effects do add up. "
             "'Fell the most' (its own change) and 'pulled the total down the most' (effect_on_total) are different claims."
             if "effect_on_total" in columns else "Which segment moved the total most is not known from this result."))
+    if split_count:
+        notes.append(f"count_metric was left out: '{metric}' is not a total. rows_a and rows_b give each segment's size.")
     if any(r["small_sample"] for r in rows):
         notes.append(f"Segments marked small_sample have fewer than {config.MIN_SEGMENT_ROWS} rows in a period; treat with care.")
     if len(rows) > config.TOOL_MAX_ROWS:
