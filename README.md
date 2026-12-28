@@ -150,6 +150,10 @@ python run_demo.py --data path/to/csvs --quality-only   # your own data, free ch
 
 # Run the tests (free: they never call the real API)
 pytest
+
+# Give the app an exam with known answers (--check is free, the exam itself costs under $1)
+python -m evals.run --check
+python -m evals.run
 ```
 
 Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.html` and the run log.
@@ -165,14 +169,15 @@ Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.h
 | `tools/` | The 19 analysis tools; each builds its SQL from the semantic layer |
 | `schemas/` | Pydantic models for everything passed between steps |
 | `dashboard/`, `reports/` | Charts, tables, the HTML report, the deck and the dashboard |
-| `data/`, `tests/` | Demo data generators; 299 tests that run with a fake Claude, at no cost |
+| `data/`, `tests/` | Demo data generators; 350 tests that run with a fake Claude, at no cost |
+| `evals/` | [An exam with known answers](evals/README.md): 8 questions from 5 fields, and how each answer is marked |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md) |
 
 Every folder has its own short README with a file-by-file guide.
 
 ## Design decisions
 
-All 49 are in [docs/DECISIONS.md](docs/DECISIONS.md), grouped by theme. The main ones:
+All 72 are in [docs/DECISIONS.md](docs/DECISIONS.md), grouped by theme. The main ones:
 
 - **Agentic, without a framework.** Claude decides which tool to call next, reads the result, and keeps going until it can answer. The loop is plain Python, not LangChain or LangGraph, so every step is easy to read, test and debug.
 - **The AI never does maths.** It picks tools and writes words; code calculates and fills in numbers.

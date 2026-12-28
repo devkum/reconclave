@@ -89,29 +89,36 @@ def main() -> None:
     if args.quality_only:
         quality_report(folder)
         return
-    args.question = args.question or (SAAS_QUESTION if args.demo == "saas" else QUESTION)
+    question = args.question or (SAAS_QUESTION if args.demo == "saas" else QUESTION)
+    run_pipeline(orchestrator.start_run(folder), question, model, args.budget)
 
+
+def run_pipeline(state: orchestrator.RunState, question: str, model: str, budget_usd: float) -> str:
+    """
+    One question on loaded data, through to the report, approving every checkpoint and printing as it goes.
+    The evals call this too, so they test exactly this pipeline. Everything it makes is kept in state.
+    Returns why it stopped early, or "" if it finished.
+    """
     heading("1-5. LOAD, SEMANTIC LAYER, QUALITY, CLEANING, PLAN (all auto-approved)")
-    state = orchestrator.start_run(folder)
     try:
-        llm = LLM(logger=state.logger, budget_usd=args.budget)
+        llm = LLM(logger=state.logger, budget_usd=budget_usd)
         orchestrator.propose_semantics(state, llm)
         if not state.context_check.ok:
             print("The semantic layer has errors; fix them in the app.", *state.context_check.errors, sep="\n  ")
-            return
+            return "The semantic layer has errors: " + " ".join(state.context_check.errors)
         orchestrator.approve_semantics(state, state.context, state.context, auto=True)
         orchestrator.propose_quality(state, llm)
         for s in state.steps:
             s.status = "rejected" if s.error else "approved"
         orchestrator.apply_cleaning(state, auto=True)
-        orchestrator.propose_plan(state, llm, args.question, model)
+        orchestrator.propose_plan(state, llm, question, model)
         orchestrator.approve_plan(state, state.plan, state.plan, auto=True)
         print(f"Run {state.run_id}. Plan: " + " | ".join(s.step for s in state.plan.steps))
         if state.plan.facts_problem:
             print(f"The change could not be measured before the causes were listed: {state.plan.facts_problem}")
     except LLMError as e:
         print(f"\nStopped: {e}")
-        return
+        return str(e)
 
     heading("6. THE AGENT AT WORK")
 
@@ -129,7 +136,7 @@ def main() -> None:
         print(f"Ended: {run.stopped}. {run.message}")
     if run.result is None:
         print("No findings, so no report.")
-        return
+        return f"No findings. {run.message}"
 
     heading("7. KPI CARDS AND CHARTS")
     try:
@@ -146,7 +153,7 @@ def main() -> None:
         orchestrator.draft_report(state, llm)
     except LLMError as e:
         print(f"\nStopped: {e}")
-        return
+        return str(e)
     draft = state.report_draft
     print(fill(draft.title, state.report_numbers).upper())
     print(*[f"  {i}. {fill(t, state.report_numbers)}" for i, t in enumerate(draft.key_takeaways, start=1)], sep="\n")
@@ -166,6 +173,7 @@ def main() -> None:
     print(f"Slides:     {state.slides_path.relative_to(config.PROJECT_ROOT)}   (PowerPoint, Google Slides or Keynote)")
     print(f"Dashboard:  {dashboard.relative_to(config.PROJECT_ROOT)}   (filters, no AI)")
     print(f"Run log: {state.logger.path.relative_to(config.PROJECT_ROOT)}")
+    return ""
 
 
 if __name__ == "__main__":

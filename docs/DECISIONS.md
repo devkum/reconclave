@@ -1,7 +1,7 @@
 # Decisions
 
 One short entry per design decision: what was chosen, what else was considered,
-and why. Entries are grouped by theme; the numbers (D1 to D49) are the order the
+and why. Entries are grouped by theme; the numbers (D1 to D72) are the order the
 decisions were made, and code comments refer to them.
 
 ## Contents
@@ -9,12 +9,13 @@ decisions were made, and code comments refer to them.
 - [Foundations](#foundations): D1, D2, D3, D13, D9
 - [Trust: no invented numbers, no unsafe SQL](#trust-no-invented-numbers-no-unsafe-sql): D4, D5, D12, D15, D47, D48, D20
 - [The semantic layer and the AI's role](#the-semantic-layer-and-the-ais-role): D10, D29
-- [Data quality and cleaning](#data-quality-and-cleaning): D6, D7, D49, D8, D11, D28, D36
+- [Data quality and cleaning](#data-quality-and-cleaning): D6, D7, D49, D8, D11, D28, D36, D70
 - [The analytics agent](#the-analytics-agent): D14, D27, D32
 - [How the analysis thinks](#how-the-analysis-thinks): D31, D38, D34, D23, D46
 - [Writing and tables people can read](#writing-and-tables-people-can-read): D33, D39, D40, D24
 - [Human review](#human-review): D22, D30, D41, D43, D37
 - [Outputs: report, deck, dashboard](#outputs-report-deck-dashboard): D19, D21, D25, D26, D42, D35, D44, D45
+- [Evals: is the app right?](#evals-is-the-app-right): D71, D72
 - [Cost controls](#cost-controls): D16, D17, D18
 
 ---
@@ -202,6 +203,12 @@ decisions were made, and code comments refer to them.
   unless Claude's own cleaning step already covers the issue. A choice to leave it is
   remembered.
 - **Why:** every issue defaulting to "Leave" made the reviewer do all the thinking.
+
+### D70. Column types are guessed from the whole file
+- **Chose:** loading reads every row of a CSV before it decides whether a column is a number, a date, yes/no or text.
+- **Considered:** DuckDB's default, which reads about the first 20,000 rows.
+- **Why:** a public hospital file has a medicine column that says "No" for 26,000 rows and then "Steady". It was taken
+  for yes/no, and the load stopped with an error. Reading everything takes a moment longer on large files.
 
 
 ## The analytics agent
@@ -612,6 +619,25 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Considered:** dropping only the very last month.
 - **Why:** Olist stops in August 2018 but has 16 orders in September and 4 in October, so the dashboard opened on a
   fall of 99.9%. A thin month in the middle stays, because there it is news.
+
+
+## Evals: is the app right?
+
+### D71. An exam with known answers, on questions the app was never tuned for
+- **Chose:** 8 questions from 5 fields, asked twice each. Five are fresh and three are practice (we fixed the app because
+  of them), scored apart. Three of the fresh ones have no story to find: a fall that never
+  happened, a cost the data doesn't hold, and a difference that is only chance.
+- **Considered:** more questions; more runs; an eval service such as LangSmith.
+- **Why:** fixing one live question at a time improves that question, not the app. An app that always finds a cause can
+  look clever and still be wrong. Plain Python is enough for 16 runs, and every step can be read.
+- **Limit:** 16 runs give a rough score. One question more or less between rounds can be luck.
+
+### D72. Code marks the numbers, a second Claude the words, and a person decides
+- **Chose:** code looks for the key figures. A second Claude answers small yes/no questions and must quote the sentence it
+  went by; code checks that the quote is in the answer. Marks given by hand replace both.
+- **Considered:** asking for one overall grade from 1 to 10.
+- **Why:** a small question with a quote can be checked, a grade can't. The marker is the same model as the app, so it may
+  miss the same mistakes. The scorecard therefore says how often it agreed with the person.
 
 
 ## Cost controls

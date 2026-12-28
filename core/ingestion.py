@@ -28,7 +28,9 @@ def load_csvs(csv_dir: Path, db_path: Path | None = None, logger=None) -> list[s
 
     Loading replaces any table of the same name, so re-running is safe.
     DuckDB's read_csv_auto looks at the file and guesses each column's type
-    (number, date, text) on its own.
+    (number, date, text) on its own. sample_size=-1 makes it read the whole file
+    before guessing. By default it reads only about the first 20,000 rows, and a
+    different kind of value further down then stops the load (D70).
     """
     db_path = Path(db_path or config.DATABASE_PATH)
     csv_files = sorted(Path(csv_dir).glob("*.csv"))
@@ -41,7 +43,7 @@ def load_csvs(csv_dir: Path, db_path: Path | None = None, logger=None) -> list[s
         for csv_path in csv_files:
             table = table_name_from_file(csv_path)
             # The "?" is a placeholder: DuckDB inserts the file path safely.
-            con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM read_csv_auto(?)", [str(csv_path)])
+            con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM read_csv_auto(?, sample_size=-1)", [str(csv_path)])
             rows = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             loaded.append(table)
             if logger:

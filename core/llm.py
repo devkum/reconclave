@@ -168,26 +168,32 @@ class LLM:
         }
 
     def _raise_friendly(self, error: Exception, stage: str, model: str) -> None:
-        """Turn the library's error into one plain sentence (LLMError) and log it."""
+        """
+        Turn the library's error into one plain sentence (LLMError) and log it. service=True in the log
+        marks a problem outside the app (key, credits, internet, an outage), so the evals don't count it
+        as a wrong answer.
+        """
         if isinstance(error, anthropic.AuthenticationError):
-            self._log("llm_error", stage=stage, model=model, error="authentication")
+            self._log("llm_error", stage=stage, model=model, error="authentication", service=True)
             raise LLMError("Claude rejected the API key. Check the key in your .env file.")
         if isinstance(error, anthropic.PermissionDeniedError):
-            self._log("llm_error", stage=stage, model=model, error="permission_denied")
+            self._log("llm_error", stage=stage, model=model, error="permission_denied", service=True)
             raise LLMError("This API key isn't allowed to use that model. Check your Console account.")
         if isinstance(error, anthropic.RateLimitError):
-            self._log("llm_error", stage=stage, model=model, error="rate_limit")
+            self._log("llm_error", stage=stage, model=model, error="rate_limit", service=True)
             raise LLMError("Too many requests, or your credit balance is used up. Wait a minute or add credits.")
         if isinstance(error, anthropic.BadRequestError):
-            self._log("llm_error", stage=stage, model=model, error=str(error))
-            if "credit balance" in str(error).lower():
+            no_credit = "credit balance" in str(error).lower()
+            self._log("llm_error", stage=stage, model=model, error=str(error), service=no_credit)
+            if no_credit:
                 raise LLMError("Your Anthropic credit balance is too low. Add credits at console.anthropic.com.")
             raise LLMError(f"Claude rejected the request: {error.message}")
         if isinstance(error, anthropic.APIConnectionError):
-            self._log("llm_error", stage=stage, model=model, error="connection")
+            self._log("llm_error", stage=stage, model=model, error="connection", service=True)
             raise LLMError("Couldn't reach the Claude API. Check your internet connection.")
         if isinstance(error, anthropic.APIStatusError):
-            self._log("llm_error", stage=stage, model=model, error=f"{error.status_code}: {error.message}")
+            self._log("llm_error", stage=stage, model=model, error=f"{error.status_code}: {error.message}",
+                      service=error.status_code != 413)   # 413: our own request was too big
             raise LLMError(f"The Claude API returned an error ({error.status_code}). Try again in a minute.")
         raise error
 
