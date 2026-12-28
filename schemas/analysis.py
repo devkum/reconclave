@@ -174,7 +174,8 @@ class CauseVerdict(BaseModel):
     group: str = Field(default="", description=(
         "What stands for this cause in the results, so code can look up how much it explains. A group as 'column = value' "
         "('delivery_result = Late'), 'unusual_days' for the days find_causes returned, a dimension's name for a shift in "
-        "mix measured by mix_vs_rate, or a component of decompose_metric. Empty if nothing stands for it."))
+        "mix measured by mix_vs_rate, or a component of decompose_metric. It must be the cause itself, not something that happened at the same "
+        "time: 'unusual_days' stands for a sales peak, not for new buyers. Empty if nothing stands for it."))
     reason: str = Field(description="Why, in one short sentence of at most 20 words, without numbers.")
     evidence: list[str] = Field(default_factory=list, description="The ids of the tool results that show it, e.g. ['t3'].")
     explains_pct: float | None = Field(default=None, description="Leave this empty: code looks it up.")

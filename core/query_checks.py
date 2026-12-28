@@ -145,7 +145,9 @@ def repeat_problem(con: duckdb.DuckDBPyConnection, sql: str) -> str:
             inside = node.find_ancestor(exp.Alias)
             name = inside.alias if inside else ""
             if isinstance(node, SUMMING) and not _is_row_count(node):
-                bad = _values_from(node) & twice
+                read = _values_from(node)
+                # Days from order to review: a value of the review, however often the order appears.
+                bad = read if read <= twice else set()
             elif _is_row_count(node):
                 said = {w.removesuffix("s") if not w.endswith("ies") else w[:-3] + "y" for w in name.lower().split("_")}
                 bad = {a for a in twice if _entity(sources[a]) in said} if not said & once else set()

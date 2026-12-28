@@ -559,14 +559,16 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 
 ### D64. One rule turns a measured share into a verdict
 - **Chose:** under 10% of the change is "Ruled out", 10 to 25% "Happened, but explains little". From 25% it can be
-  "Supported", and from 50% it must be. A group that explains no more than its own size is ruled out, whatever its
-  share. When Claude names no group, code uses the strongest group of the split the cause is about.
+  "Supported", if Claude says so: code lowers a verdict and never raises one. A group that explains no more than
+  its own size is ruled out, whatever its share. When Claude names no group, code uses the strongest group of the split the cause is about.
 - **Why:** the same measurement was called ruled out, explains little and not measured in three runs. São Paulo's
   sellers "explain" 44% of the drop only because they hold most of the orders; their scores fell like everyone's.
   Charts and tables of the scan leave such groups out too.
   The table names the group behind each percentage. When Claude tested a cause only with a query of its own, code
   gives it no percentage: São Paulo's share says nothing about "new sellers scored lower".
-- **Limit:** the lines are a judgement. Between 25% and 50%, or without a measured share, runs can still differ.
+  A live run showed why code must not raise one: the Black Friday days explain 32% of the drop, and that turned
+  "first-time buyers rated lower" into "Supported", although 97% of buyers were first-time in October too.
+- **Limit:** the lines are a judgement. From 25% up, or without a measured share, runs can still differ.
 
 
 ## Cost controls

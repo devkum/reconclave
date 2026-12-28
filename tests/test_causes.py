@@ -276,11 +276,15 @@ def test_supported_needs_a_measured_effect(shop):
         verdict("delivery_result = Late", number=1), verdict("state = North"), verdict(""),
         verdict("delivery_result = Late", "ruled_out"))]))
     problems = cause_problems(result, plan, results)
-    assert ["moved like all the others" in problems[0], "no result measures" in problems[1], "Look again" in problems[2]] == [True] * 3
+    assert ["moved like all the others" in problems[0], "no result measures" in problems[1], "look again" in problems[2]] == [True] * 3
     settle_verdicts(result, plan, results)
     assert [c.verdict for c in result.causes] == ["supported", "ruled_out", "not_measured", "ruled_out"]
     assert result.causes[0].explains_pct == 100
     assert cause_rows(SimpleNamespace(result=result))[0]["explains"] == "100% (Late)"
+    peak = AnalysisResult.model_validate(answer(causes=[verdict("delivery_result = Late", "not_measured").model_dump()]))
+    settle_verdicts(peak, plan, results)
+    assert (peak.causes[0].verdict, peak.causes[0].explains_pct) == ("not_measured", None)      # code never raises a verdict
+    assert not cause_problems(peak, plan, results)[1:]
     own = {**results, "t4": run(shop, "run_sql", title="By buyer", sql="SELECT COUNT(*) AS orders FROM orders")}
     by_columns = plan.model_copy(update={"possible_causes": [PossibleCause(cause="New buyers", columns=["customers.state"], expect="x")]})
     for evidence, found in ((["t1"], True), (["t1", "t4"], False)):     # tested by its own query: no other group's share
@@ -441,6 +445,10 @@ def test_a_join_that_repeats_rows_goes_back(shop, tmp_path):
     assert "more than once" in ask(f"SELECT AVG(r.score) AS score {join} JOIN reviews r ON r.order_id = o.order_id").error
     with duckdb.connect(str(path)) as con:
         con.execute("DELETE FROM clean_reviews WHERE order_id IN ('O1', 'O2', 'O3')")
+    days = "AVG(DATE_DIFF('day', o.ordered_at, p.paid_at))"       # one value per payment, though it also reads the order
+    with duckdb.connect(str(path)) as con:
+        con.execute("ALTER TABLE clean_payments ADD COLUMN paid_at DATE DEFAULT DATE '2026-12-01'")
+    assert ask(f"SELECT {days} AS days {join}").error == ""
     left = "FROM orders o LEFT JOIN reviews r ON r.order_id = o.order_id"      # orders without a review repeat nothing
     assert ask(f"SELECT COUNT(o.order_id) AS orders, AVG(r.score) AS score {left}").error == ""
     for fine in (f"SELECT COUNT(DISTINCT o.order_id) AS orders {join}", f"SELECT COUNT(*) AS payments, SUM(p.amount) AS paid {join}",
@@ -496,6 +504,6 @@ def test_not_in_the_data_is_looked_up():
 
 
 def test_the_same_measure_always_gets_the_same_verdict():
-    assert [fair_verdict("not_measured", s) for s in (4, 18, 40)] == ["ruled_out", "minor", "supported"]
+    assert [fair_verdict("not_measured", s) for s in (4, 18, 32, 78)] == ["ruled_out", "minor", "not_measured", "not_measured"]
     assert {fair_verdict(v, 18) for v in ("supported", "minor", "ruled_out", "not_measured")} == {"minor"}
     assert fair_verdict("supported", 44, by_size=True) == "ruled_out"       # 68% of the rows, 44% of the change

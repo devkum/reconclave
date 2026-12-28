@@ -273,7 +273,8 @@ def verdict_problem(v: CauseVerdict, share: float | None, by_size: bool = False)
         return ("is 'supported', but no result measures how much of the change it explains. Name its group in `group`, get it "
                 "from find_causes, mix_vs_rate, breakdown_by or decompose_metric without filters, or use 'not_measured'.")
     if v.verdict in ("minor", "ruled_out") and share is not None and share >= CLEAR_SHARE_PCT and not by_size:
-        return f"is '{v.verdict}', but leaving out {group} takes away {share:g}% of the change. Look again."
+        return (f"is '{v.verdict}', but leaving out {group} takes away {share:g}% of the change. If {group} "
+                "is this cause, look again. If it only happened at the same time, empty `group` and use 'not_measured'.")
     if fair == v.verdict:
         return ""
     if by_size:
@@ -286,17 +287,16 @@ def verdict_problem(v: CauseVerdict, share: float | None, by_size: bool = False)
 def fair_verdict(verdict: str, share: float | None, by_size: bool = False) -> str:
     """
     The verdict that goes with a measured share, so the same cause doesn't end as "ruled out" in one run and "explains
-    little" in the next. From 25% to 50% there is room for judgement.
+    little" in the next. It only ever lowers a verdict: the days around Black Friday explain a third of a drop, but whether
+    that supports "first-time buyers rated lower" is about what the days stand for, and code can't read that.
     """
     if share is None:
         return "not_measured" if verdict == "supported" else verdict
+    if verdict == "cant_tell":
+        return verdict
     if share < NO_SHARE_PCT or by_size:
         return "ruled_out"
-    if share < FAIR_SHARE_PCT:
-        return "minor"
-    if verdict in ("not_measured", "cant_tell") or (verdict == "minor" and share >= CLEAR_SHARE_PCT):
-        return "supported"
-    return verdict
+    return "minor" if share < FAIR_SHARE_PCT else verdict
 
 
 def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
@@ -310,6 +310,8 @@ def settle_verdicts(result: AnalysisResult, plan: AnalysisPlan, results: dict[st
         v.only_its_size = only_its_size(v, plan, results, share)
         v.measured_on = measured_on(v, plan, results) if share is not None else ""
         new = fair_verdict(v.verdict, share, v.only_its_size)
+        if new in ("not_measured", "cant_tell"):   # no percentage beside "effect not measured"
+            v.explains_pct, v.only_its_size, v.measured_on = None, False, ""
         if new != v.verdict:
             changed.append(f"{v.cause}: {v.verdict} -> {new}")
             v.verdict = new
