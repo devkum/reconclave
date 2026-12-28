@@ -1,7 +1,7 @@
 # Decisions
 
 One short entry per design decision: what was chosen, what else was considered,
-and why. Entries are grouped by theme; the numbers (D1 to D72) are the order the
+and why. Entries are grouped by theme; the numbers (D1 to D79) are the order the
 decisions were made, and code comments refer to them.
 
 ## Contents
@@ -16,6 +16,7 @@ decisions were made, and code comments refer to them.
 - [Human review](#human-review): D22, D30, D41, D43, D37
 - [Outputs: report, deck, dashboard](#outputs-report-deck-dashboard): D19, D21, D25, D26, D42, D35, D44, D45
 - [Evals: is the app right?](#evals-is-the-app-right): D71, D72
+- [What the first round of the evals changed](#what-the-first-round-of-the-evals-changed): D73 to D79
 - [Cost controls](#cost-controls): D16, D17, D18
 
 ---
@@ -638,6 +639,61 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Considered:** asking for one overall grade from 1 to 10.
 - **Why:** a small question with a quote can be checked, a grade can't. The marker is the same model as the app, so it may
   miss the same mistakes. The scorecard therefore says how often it agreed with the person.
+
+
+## What the first round of the evals changed
+
+Each of these came from an answer that failed or misled on questions the app had never seen. None is written for one
+dataset, and the question that led to it is now practice, not part of the fresh score.
+
+### D73. Only a real id is counted once
+- **Chose:** the double-count check (D51) trusts a column as an id when its name says so (id, key, code), when another
+  table links to it, or when it hardly ever repeats. Otherwise the rows are counted and nothing is "corrected".
+- **Considered:** believing the role Claude gives each column.
+- **Why:** a flight number leaves every day. The check called 1,261 cancelled flights wrong, because there are only 824
+  different flight numbers, and a right answer was sent back.
+- **Limit:** a single table with several rows per "order_number" is no longer caught.
+
+### D74. One time zone, the data's own
+- **Chose:** a time that carries a zone is turned into a plain time once, at loading. If the table has its own year, month
+  and day columns, the zone is the one in which both agree; otherwise it is UTC. The profile page says which.
+- **Considered:** UTC for every file.
+- **Why:** the database showed such times in the zone of the computer. On a laptop in India the busiest day had 738
+  cancelled flights; the truth is 472 and 393 on two days. UTC alone would still move New York evenings to the next day.
+
+### D75. The answer is checked for what it leaves out
+- **Chose:** code sends an answer back once when it gives a % without the numbers before and after, names only some of the
+  days behind a change, doesn't test a gap between groups, or explains a sudden slowdown everywhere without saying that it likely
+  came from outside the business (core/completeness.py). What stays out is added as a data note.
+- **Considered:** only asking for it in the prompt.
+- **Why:** all numbers in those answers were right. The checks so far looked for what is wrong, not for what is missing.
+- **Limit:** the word for an outside event comes from a fixed list, so a rare word for one is asked for again.
+
+### D76. A word that is no column is defined before the plan
+- **Chose:** a small step before the plan (agents/definition_agent.py). Claude gives two or three ways to measure the word and who each one
+  would count by mistake, code counts them, Claude picks one, and you can change it at checkpoint 3. The choice becomes a
+  metric for that one analysis, and the data notes state it.
+- **Considered:** asking for more metrics in the semantic layer; asking the user every time.
+- **Why:** asked who cancels most, the app compared failed payments, the nearest metric it had. A failed payment is not a
+  cancellation. The semantic layer is written before anyone asks a question, so it can't foresee every word.
+- **Limit:** one word per question, and one or two more small calls.
+
+### D77. One test for a gap between groups
+- **Chose:** check_groups: a chi-square test for rates, Welch's ANOVA for averages, over all groups at once.
+- **Considered:** comparing the highest group with the lowest.
+- **Why:** the existing tests only compared periods. With enough groups, one always comes out worst, so comparing the two
+  extremes finds a "worst channel" in pure chance.
+
+### D78. Unusual days are ranked by how many rows they add
+- **Chose:** the three days with the most extra (or missing) rows. A day with at least 30 is judged even when the usual level is almost zero.
+- **Considered:** ranking by "times the usual level", as before.
+- **Why:** 393 cancellations on a Saturday were skipped, because a usual Saturday has 3, and a day with 73 was listed instead.
+
+### D79. An approved plan can be used again
+- **Chose:** what you approve at checkpoints 1 and 3 is kept on your computer per dataset layout, and offered the next time
+  you load the same kind of files. The numbers are always measured again. Automatic approvals (the evals) are not kept.
+- **Considered:** a temperature of 0, which this model doesn't accept and which would not guarantee the same text anyway.
+- **Why:** Claude's plan differs a little from run to run. For a number reported every month, how it is counted should not.
 
 
 ## Cost controls

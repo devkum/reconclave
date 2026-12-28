@@ -79,7 +79,9 @@ def submit(messages):
     t1, t2 = results[:2]
     worst = min(t2["rows"], key=lambda r: r["change"])
     return [tool("submit_findings", {
-        "answer": "Revenue fell, mostly in one city.", "caveats": ["Synthetic data."],
+        "answer": f"Revenue fell from {t1['summary']['value_a']:,} to {t1['summary']['value_b']:,}, mostly in one city.",
+        "other_numbers": [{"value": t1["summary"][k], "label": "revenue", "evidence": "t1"} for k in ("value_a", "value_b")],
+        "caveats": ["Synthetic data."],
         "not_established": ["Why the city fell."], "next_questions": ["Check delivery partners."],
         "findings": [
             {"headline": f"Revenue changed by {t1['summary']['pct_change']}%.", "detail": "", "confidence": "established",

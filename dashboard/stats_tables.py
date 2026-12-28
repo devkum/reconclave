@@ -5,6 +5,7 @@ Same idea as dashboard/tables.py: the exact values stay in the tool result; this
 with headers in words and a one-line takeaway written by code from the tool's own verdict.
 
   check_change      "Is the change real?"           change, verdict, likely range of the true difference
+  check_groups      "Is the gap real?"              each group's rate or average, verdict in the line
   outlier_effect    "With and without unusual values"
   mix_vs_rate       "Mix or rate?"                  each group's share and own value, both effects
   expected_range    "Compared with its normal range"
@@ -22,7 +23,7 @@ from core.naming import filter_words, label, value_text, words
 from dashboard.charts import stands_out
 from tools.base import ToolResult
 
-STATS_TOOLS = {"check_change", "outlier_effect", "mix_vs_rate", "expected_range", "calendar_check",
+STATS_TOOLS = {"check_change", "check_groups", "outlier_effect", "mix_vs_rate", "expected_range", "calendar_check",
                "unusual_points", "pareto", "correlation", "active_users", "retention_cohort", "funnel"}
 
 
@@ -60,6 +61,17 @@ def stats_table(cid: str, r: ToolResult, context):
         rows += [["Verdict", s.get("verdict", "").capitalize()], ["How it was tested", s.get("method", "")]]
         return table(f"Is the change real? {label(r.args['metric'])}{' (' + filter_words(s['filter']) + ')' if s.get('filter') else ''}, "
                      f"{_p(s.get('period_a'))} vs {_p(s.get('period_b'))}", ["Check", "Result"], rows, [False, False])
+    if r.tool == "check_groups":
+        rates, unit_name = "rate_pct" in r.columns, label(r.args["unit"])
+        what = label(r.args["measure"])
+        rows = [[value_text(x["segment"]), format_value(x["units"], "count"),
+                 *([format_value(x["cases"], "count"), format_value(x["rate_pct"], "percent")] if rates else [format_value(x["average"])])]
+                for x in r.rows]
+        header = ["Group", unit_name, "Cases", "Rate"] if rates else ["Group", unit_name, "Average"]
+        small = s.get("too_small_to_test") or []
+        return table(f"Is the gap real? {what}", header, rows, [False] + [True] * (len(header) - 1),
+                     driver=s.get("verdict", "").capitalize() + ".",
+                     note=f"Too small to test: {', '.join(value_text(x) for x in small)}." if small else "")
     if r.tool == "outlier_effect":
         rows = [[_p(x["period"]), format_value(x["with_all"], unit), format_value(x["without_unusual"], unit),
                  format_value(x["unusual_rows"], "count")] for x in r.rows]

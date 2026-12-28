@@ -4,7 +4,7 @@
 
 **Ask a business question about your data. Get an answer an analyst would sign.**
 
-Upload CSVs from any business and ask in plain English ("Why did revenue fall in November?"). Twelve specialised Claude agents read, plan and explain; Python and SQL do every calculation; you approve every step that matters. Out come traced findings, a data quality report, an HTML report, a PowerPoint deck and a dashboard.
+Upload CSVs from any business and ask in plain English ("Why did revenue fall in November?"). Thirteen specialised Claude agents read, plan and explain; Python and SQL do every calculation; you approve every step that matters. Out come traced findings, a data quality report, an HTML report, a PowerPoint deck and a dashboard.
 
 ![The report, the deck and the dashboard](docs/screenshots/outputs.png)
 
@@ -44,9 +44,9 @@ flowchart LR
 
 Hexagons are human checkpoints: nothing changes the data or reaches a report without your approval.
 
-**A multi-agent workflow with 12 specialised Claude agents**
+**A multi-agent workflow with 13 specialised Claude agents**
 
-- 9 pipeline agents: semantic layer, data quality, cleaning, analysis plan, possible causes, analytics, charts, report and storyline
+- 10 pipeline agents: semantic layer, data quality, cleaning, definitions, analysis plan, possible causes, analytics, charts, report and storyline
 - 3 helpers: one checks a finding you question, one defines metrics from plain English, one answers questions read-only
 
 A plain Python orchestrator runs them in order, passing each agent's checked output to the next. Most agents make one call; the analytics and review agents loop through tools until they can answer.
@@ -57,7 +57,7 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 | Semantic layer | Works out keys, joins and metrics; code tests every join's match rate | **Semantic** | You approve |
 | Cleaning | Explains each issue, recommends an action, writes the SQL with a row preview | **Quality** + **Cleaning** | You choose per issue |
 | Analysis plan | Turns the question into steps; picks statistical checks for the question type | **Planner** | You edit |
-| Analysis | Calls 20 tools in a loop, drills into segments, rates each finding's confidence | **Analytics** (the loop) | Code checks every number |
+| Analysis | Calls 21 tools in a loop, drills into segments, rates each finding's confidence | **Analytics** (the loop) | Code checks every number |
 | Report | Picks charts, writes the words with number placeholders, builds the storyline | **Chart**, **Report**, **Storyline** | You sign off |
 | *(on request)* | Checks a questioned finding again on fresh query results and proposes a correction | **Review** | You accept or reject |
 | *(on request)* | Turns a plain-English metric into a checked definition; answers questions | **Metric helper**, **Ask Claude** | You accept or ignore |
@@ -76,6 +76,8 @@ A plain Python orchestrator runs them in order, passing each agent's checked out
 - **No invented numbers.** Claude writes `{n1}` placeholders; code fills them from tool results and rejects any number it can't trace.
 - **Every calculation shown.** Open "Show sources" to see how a number was obtained (107 - 193 = -86). Code repeats the arithmetic, and checks the answer and data notes too.
 - **Parts must fit together.** If the pieces of a finding don't add up to the total change, or were dated differently, it goes back to Claude and can't be "Established".
+- **Words are defined before anything is counted.** "Cancelled" is rarely a column. The app compares two or three ways to measure it, counts each, and shows you the choice.
+- **Nothing important left out.** An answer without the numbers before and after, or with a gap nobody tested, goes back once.
 - **Question any finding.** Claude checks it again with fresh queries and says correct, wrong or can't tell. A correction must pass the same number check, and changes nothing until you accept it.
 - **A SQL guard on every query**, whoever wrote it: Claude, a tool or you. It parses the query's structure instead of searching for words.
   <details><summary>What the guard allows, and what happens on a rejection</summary>
@@ -164,12 +166,12 @@ Outputs land in `runs/<run_id>/`: `report_1.html`, `report_1.pptx`, `dashboard.h
 |---|---|
 | `app.py` | The Streamlit app, one screen per stage |
 | `orchestrator.py` | Runs the stages in order and records each checkpoint decision |
-| `agents/`, `prompts/` | The 12 agents, and their instructions as plain Markdown |
+| `agents/`, `prompts/` | The 13 agents, and their instructions as plain Markdown |
 | `core/` | No AI: loading, quality checks, SQL guard, cleaning, statistics, provenance |
-| `tools/` | The 19 analysis tools; each builds its SQL from the semantic layer |
+| `tools/` | The 21 analysis tools; each builds its SQL from the semantic layer |
 | `schemas/` | Pydantic models for everything passed between steps |
 | `dashboard/`, `reports/` | Charts, tables, the HTML report, the deck and the dashboard |
-| `data/`, `tests/` | Demo data generators; 350 tests that run with a fake Claude, at no cost |
+| `data/`, `tests/` | Demo data generators; 376 tests that run with a fake Claude, at no cost |
 | `evals/` | [An exam with known answers](evals/README.md): 8 questions from 5 fields, and how each answer is marked |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md) |
 
@@ -177,7 +179,7 @@ Every folder has its own short README with a file-by-file guide.
 
 ## Design decisions
 
-All 72 are in [docs/DECISIONS.md](docs/DECISIONS.md), grouped by theme. The main ones:
+All 79 are in [docs/DECISIONS.md](docs/DECISIONS.md), grouped by theme. The main ones:
 
 - **Agentic, without a framework.** Claude decides which tool to call next, reads the result, and keeps going until it can answer. The loop is plain Python, not LangChain or LangGraph, so every step is easy to read, test and debug.
 - **The AI never does maths.** It picks tools and writes words; code calculates and fills in numbers.

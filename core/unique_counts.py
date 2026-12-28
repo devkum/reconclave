@@ -26,16 +26,17 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+import duckdb
 import sqlglot
 from sqlglot import exp
 
 from core import database
 from core.provenance import best_place, close_enough, is_plain_number, show, trace_all
 from schemas.analysis import CALCULATED, AnalysisResult, NumberRef, ProvenanceIssue
-from schemas.context import DatasetContext
+from schemas.context import ColumnInfo, DatasetContext
 from tools.base import (
     ToolError, ToolResult, filters_where, get_dimension, get_metric, metric_base_sql, parse_filters, parse_period, q,
-    run_query, time_column,
+    resolve_table, run_query, time_column,
 )
 from tools.generic import BLANK
 
@@ -44,6 +45,8 @@ CAPPED = (*KINDS, "parts_mismatch", "mixed_dates", "unexplained", "wrong_ranking
 # Different words for the same thing: "customers" may well be what the data calls account_id. Users are
 # left out, because one account can have many.
 PEOPLE = {"account", "customer", "client", "subscriber", "buyer", "shopper"}
+NAMED_AS_ID = re.compile(r"(^|_)(id|key|code|uuid)$|[a-z]I[dD]$|^(id|uuid)$")
+UNIQUE_SHARE = 0.95   # a few repeated rows are a data problem, not a sign that the column means something else
 # A label with one of these is about an amount or a rate, not about how many there are.
 NOT_A_COUNT = re.compile(r"%|\b(mrr|arr|revenue|amount|value|cost|price|spend|sales total|currency|share|rate|ratio|"
                          r"percent|percentage|pct|average|avg|mean|median|per|days|hours|score)\b", re.IGNORECASE)
@@ -62,10 +65,36 @@ def plural(noun: str) -> str:
     return noun[:-1] + "ies" if re.search(r"[^aeiou]y$", noun) else noun + "s"
 
 
-def id_columns(context: DatasetContext) -> dict[str, list[str]]:
-    """{"account": ["account_id"], "invoice": ["invoice_id"]} from the approved semantic layer."""
+def identifies(con, context: DatasetContext, info: ColumnInfo) -> bool:
+    """
+    Can this column tell one thing from another? account_id can, also where it repeats (one account, many invoices). A
+    number that is used again can't: flight 1545 leaves every day, so 1,261 cancelled flights have only 824 flight
+    numbers. A name ending in id, key, code or uuid is trusted. Any other has to be linked to by another table, or hardly
+    ever repeat in a table that has it.
+    """
+    if NAMED_AS_ID.search(info.column):
+        return True
+    if any(info.column in (r.from_column, r.to_column) and info.table in (r.from_table, r.to_table) for r in context.relationships):
+        return True
+    for c in context.columns_with_role("id"):
+        if con is None or c.column != info.column:
+            continue
+        try:
+            filled, different = con.execute(f"SELECT COUNT({q(c.column)}), COUNT(DISTINCT {q(c.column)}) FROM "
+                                            f"{resolve_table(con, c.table)}").fetchone()
+        except (duckdb.Error, ToolError):
+            continue
+        if filled and different >= UNIQUE_SHARE * filled:
+            return True
+    return False
+
+
+def id_columns(context: DatasetContext, con=None) -> dict[str, list[str]]:
+    """{"account": ["account_id"], "invoice": ["invoice_id"]} from the approved semantic layer: the ids that can be trusted."""
     found: dict[str, list[str]] = {}
     for c in context.columns_with_role("id"):
+        if not identifies(con, context, c):
+            continue
         names = found.setdefault(noun_of(c.column), [])
         if c.column not in names:
             names.append(c.column)
@@ -425,9 +454,9 @@ def check_number(con, context: DatasetContext, ref: NumberRef, results: dict[str
 def unique_count_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext,
                         db_path: Path | None) -> list[ProvenanceIssue]:
     """Counts in the findings, the answer and the data notes that may count something twice."""
-    ids = id_columns(context)
     issues = []
     with database.get_reader(db_path) as con:
+        ids = id_columns(context, con)
         for n, numbers in [*enumerate((f.numbers for f in result.findings), start=1), (0, result.other_numbers)]:
             for ref, t in zip(numbers, trace_all(numbers, results)):
                 kind, severity, problem = check_number(con, context, ref, results, ids) if t.ok else ("", "", "")

@@ -33,6 +33,8 @@ def profiles_as_text(profiles: list[TableProfile]) -> str:
                 parts.append(f"min {c.min_value}, max {c.max_value}")
             examples = ", ".join(str(v) for v in c.sample_values[:5])
             parts.append(f"e.g. {examples}")
+            if c.note:
+                parts.append(c.note)
             lines.append(" | ".join(parts))
         lines.append("")
     return "\n".join(lines)

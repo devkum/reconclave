@@ -40,7 +40,7 @@ from pydantic import ValidationError
 import config
 import orchestrator
 from core.export_clean import clean_data_zip
-from core import cleaning, preview
+from core import approved as approved_before, cleaning, preview
 from core.issue_actions import FIX, action_sql, actions_for, build_step, issue_name, issues_fixed, label_for
 from core.formatting import format_period, format_value, tidy_numbers, unit_from_label
 from core.ingestion import is_date_type
@@ -211,6 +211,7 @@ def plan_page_text() -> str:
     return (f"Question: {plan.question}\nKind of question: {plan.question_type}\nPlan steps:\n" + "\n".join(f"{n}. {s.step} (tool: {s.tool or 'Claude decides'})"
             for n, s in enumerate(plan.steps, start=1))
             + "\nPossible causes to test: " + ("; ".join(c.cause for c in plan.possible_causes) or "none")
+            + "".join(f"\nWays to count '{plan.definition.word}': {w.meaning} ({w.rows})" for w in plan.definition.ways)
             + f"\nDate that decides the month: {plan.date_column or 'each table has its own'}"
             + f"\nTools available: {', '.join(TOOLS)}\nAnalyst additions so far: "
             + ("; ".join(ss.get(f"additions_{ss.version}", [])) or "none"))
@@ -390,12 +391,24 @@ def stage_profile() -> None:
                 "min": str(c.min_value or ""), "max": str(c.max_value or ""),
                 "examples": ", ".join(str(v) for v in c.sample_values[:3]),
             } for c in p.columns]), hide_index=True, width="stretch")
+            for c in (c for c in p.columns if c.note):
+                st.caption(f"{c.name}: {c.note}")
     if ss.state.context is not None:
         st.info("You already have a semantic layer. Open checkpoint 1 from the sidebar to view or change it.")
     label = "Ask Claude for a brand-new semantic layer" if ss.state.context is not None else \
         "Ask Claude to propose the semantic layer"
-    decision = gate("profile", st.button(label, type="primary"), changed=True)
-    if decision == "go":
+    saved = approved_before.saved_definitions(ss.state.profiles) is not None
+    if saved:
+        st.info("You approved definitions for this kind of data before. Using them again costs nothing and keeps every number "
+                "defined the same way as last time.")
+        if st.button("Use the definitions I approved before", type="primary"):
+            ss.semantics_from, ss.pending = "saved", "profile"
+    if st.button(label, type="secondary" if saved else "primary"):
+        ss.semantics_from, ss.pending = "claude", "profile"
+    if gate("profile", False, changed=True) == "go":
+        if ss.semantics_from == "saved":
+            orchestrator.use_saved_semantics(ss.state)
+            show_semantics()
         ask_for_semantics()
 
 
@@ -451,6 +464,11 @@ def ask_for_semantics(feedback: str = "") -> None:
         except LLMError as e:
             st.error(str(e))
             st.stop()
+    show_semantics()
+
+
+def show_semantics() -> None:
+    """Go to checkpoint 1 with the semantic layer that was just proposed, or taken from last time."""
     ss.proposed = ss.state.context.model_copy(deep=True)  # kept to compare with your edits
     ss.version += 1
     ss.stage = "semantic"
@@ -1034,10 +1052,18 @@ def stage_ask() -> None:
              "before any analysis runs.")
     question = st.text_area("Your question", ss.get("question", DEMO_QUESTION), height=100)
     st.caption(f"Model: {ss.model_label}. Change it in the sidebar settings.")
-    clicked = st.button("Propose an analysis plan", type="primary") and bool(question.strip())
-    if clicked:
-        ss.question = question.strip()
-    if gate("plan", clicked, changed=True) == "go":
+    saved = bool(question.strip()) and approved_before.saved_plan(ss.state.profiles, ss.state.context, question) is not None
+    if saved:
+        st.info("You approved a plan for this question before. Using it again asks the question in the same way, on the data you "
+                "loaded now. Claude's plan for the same question is a little different every time.")
+        if st.button("Use the approved plan", type="primary"):
+            ss.question, ss.plan_from, ss.pending = question.strip(), "saved", "plan"
+    if st.button("Propose an analysis plan", type="secondary" if saved else "primary") and question.strip():
+        ss.question, ss.plan_from, ss.pending = question.strip(), "claude", "plan"
+    if gate("plan", False, changed=True) == "go":
+        if ss.plan_from == "saved":
+            orchestrator.use_saved_plan(ss.state, ss.question)
+            show_plan(analyst_items(ss.state.plan))
         ask_for_plan()
 
 
@@ -1048,10 +1074,14 @@ def ask_for_plan(feedback: str = "") -> None:
         except LLMError as e:
             st.error(str(e))
             st.stop()
-    previous = ss.get(f"additions_{ss.version}") or ss.get("last_additions", [])
+    show_plan(ss.get(f"additions_{ss.version}") or ss.get("last_additions", []))
+
+
+def show_plan(additions: list[str]) -> None:
+    """Go to checkpoint 3 with the plan that was just proposed, or taken from last time."""
     ss.proposed_plan = ss.state.plan.model_copy(deep=True)
     ss.version += 1
-    ss[f"additions_{ss.version}"] = list(previous)   # your own instructions carry over to the new plan
+    ss[f"additions_{ss.version}"] = list(additions)   # your own instructions carry over to the new plan
     ss.stage = "plan"
     st.rerun()
 
@@ -1195,6 +1225,25 @@ def causes_section(plan: AnalysisPlan) -> list[dict]:
     return causes
 
 
+def definition_section(plan: AnalysisPlan) -> int:
+    """How the key word of the question is counted: Claude's choice, the other ways, and your own pick. Returns its number."""
+    d = plan.definition
+    if not d.ways:
+        return d.choice
+    st.subheader(f"What counts as \"{md_safe(d.word)}\"")
+    st.caption("No column says this, so it has to be decided. Code counted every way. The one you pick is used for the whole "
+               "analysis and written in the data notes.")
+    counted = lambda n: "None of these: let Claude decide" if n == 0 else \
+        f"{d.ways[n - 1].meaning.rstrip('.')} ({(d.ways[n - 1].rows or 0):,})"
+    choice = st.radio("Count it as", [*range(1, len(d.ways) + 1), 0], index=d.choice - 1 if d.choice else len(d.ways),
+                      format_func=counted, key=f"way_{ss.version}", label_visibility="collapsed")
+    if d.reason and choice == ss.proposed_plan.definition.choice:
+        st.markdown(f"**Why Claude picked this:** {md_safe(d.reason)}")
+    if choice and d.ways[choice - 1].miscounts:
+        st.markdown(f":gray[Counted by mistake, or missed: {md_safe(d.ways[choice - 1].miscounts)}]")
+    return choice
+
+
 def stage_plan() -> None:
     st.title("7. Checkpoint 3: review the analysis plan")
     st.write("This is what the agent intends to do. Change what you like, then approve. The agent works "
@@ -1210,6 +1259,7 @@ def stage_plan() -> None:
     qtypes = list(QUESTION_TYPES)
     qtype = st.selectbox("Kind of question", qtypes, index=qtypes.index(plan.question_type), key=f"qtype_{v}",
                          format_func=lambda t: f"{t.title()}: {QUESTION_TYPES[t]}", help=term("question_type"))
+    choice = definition_section(plan)
     # One date for the whole analysis: 'October' by order date and by review date are different months.
     dates = ["", *ss.state.context.date_columns()]
     date_column = st.selectbox(
@@ -1257,7 +1307,7 @@ def stage_plan() -> None:
                    for s in steps],
             possible_causes=[{k: v for k, v in c.items() if k != "added"} for c in causes],
             metric=plan.metric, part=plan.part, period_a=plan.period_a, period_b=plan.period_b, facts=plan.facts,
-            facts_problem=plan.facts_problem)
+            facts_problem=plan.facts_problem, definition=plan.definition.model_copy(update={"choice": choice}))
 
     clicked = st.button("Approve plan and run the analysis", type="primary")
     try:
@@ -1339,7 +1389,7 @@ def show_kpis(kpis) -> None:
 def show_chart(spec, results, key: str) -> None:
     """Draw a checked ChartSpec from its tool result. A table spec draws nothing here: the page shows the finding's table."""
     result = results[spec.source]
-    fig = build_figure(spec, result, unit_for(spec, result, ss.state.context))
+    fig = build_figure(spec, result, unit_for(spec, result, orchestrator.analysis_context(ss.state)))
     if fig is None:   # a table spec: the finding's own table shows these rows, so nothing is repeated
         return
     else:
@@ -1413,7 +1463,7 @@ def show_review(review) -> None:
             for call in review.tool_calls:
                 st.markdown(f"{call.call_id}: {call.name}" + ("  (failed)" if call.result.error else ""))
                 if call.result.rows:
-                    st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)).rename(
+                    st.dataframe(pd.DataFrame(formatted_rows(call.result, orchestrator.analysis_context(ss.state))).rename(
                         columns=call.result.args.get("headers") or {}), hide_index=True, width="stretch")
                 for sql in call.result.sql:
                     st.code(sql, language="sql")
@@ -1552,7 +1602,7 @@ def stage_findings() -> None:
                     st.caption(f"To settle it: {tidy_numbers(f.next_check)}")
                 # The numbers as a small spreadsheet-style table (real HTML, so it copies
                 # cleanly into Docs, Sheets or slides); the audit trail moves into "Show sources".
-                tables = finding_tables(f, run.results_by_id, ss.state.context)
+                tables = finding_tables(f, run.results_by_id, orchestrator.analysis_context(ss.state))
                 if tables:
                     st.markdown(tables_html(tables), unsafe_allow_html=True)
                 if f.numbers:
@@ -1598,7 +1648,7 @@ def stage_findings() -> None:
             if call.result.summary:
                 st.json(call.result.summary)
             if call.result.rows:
-                st.dataframe(pd.DataFrame(formatted_rows(call.result, ss.state.context)).rename(
+                st.dataframe(pd.DataFrame(formatted_rows(call.result, orchestrator.analysis_context(ss.state))).rename(
                     columns=call.result.args.get("headers") or {}), hide_index=True, width="stretch")
             for sql in call.result.sql:
                 st.code(sql, language="sql")
@@ -1890,7 +1940,7 @@ def story_builder(analyses: list) -> None:
 
 def show_report_text(f, spec, results) -> None:
     """The finding's table and words as the report will show them, so you approve what management will read."""
-    tables = finding_tables(f, results, ss.state.context)
+    tables = finding_tables(f, results, orchestrator.analysis_context(ss.state))
     if tables:
         if spec is None or spec.chart_type == "table":
             st.markdown(tables_html(tables), unsafe_allow_html=True)

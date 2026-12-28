@@ -108,6 +108,8 @@ def default_spec(finding: int, call_id: str, result: ToolResult, question_type: 
         "find_causes": ("bar", "group", ["explained_pct"], f"How much of the change in {words(result.args.get('metric', ''))} each group explains"),
         "mix_vs_rate": ("bar", "segment", ["total_effect"], f"Effect of each {dim} on {words(result.args.get('metric', ''))}, {a} to {b}"),
         "pareto": ("bar", "segment", ["value"], f"{m} by {dim}, biggest first"),
+        "check_groups": ("bar", "segment", ["rate_pct" if "rate_pct" in result.columns else "average"],
+                         f"{label(result.args.get('measure', ''))} by group"),
         "active_users": ("line", "period", ["active"], f"Active per {result.args.get('grain', 'period')}"),
         "funnel": ("bar", "step", ["entities"], "Funnel: how many reach each step"),
     }

@@ -33,7 +33,7 @@ import config
 from core.headers import TITLE_WORDS, clean_headers, tidy_header
 from core.naming import MONTHS, MONTHS_OR_WORDS, label
 from core.query_checks import repeat_problem
-from schemas.context import DatasetContext
+from schemas.context import DatasetContext, MetricDef
 from tools.base import (
     HeaderError, QueryError, ToolError, ToolResult, contribution_pts, filters_label, get_dimension, get_metric, metric_base_sql,
     dated_source, parse_filters, parse_period, pct_change, period_filter, q, resolve_table, run_query, table_date,
@@ -156,6 +156,11 @@ def _with_filters(args: dict, summary: dict, filters) -> None:
         summary["filter"] = filters_label(filters)
 
 
+def whole_metric(context: DatasetContext, m: MetricDef) -> MetricDef:
+    """What a count is a part of: cancelled flights, as defined for this question, are a part of all flights."""
+    return m.model_copy(update={"filter": None}) if m.name == context.question_metric else m
+
+
 def share_of_all(con, context, m, period_a: str, period_b: str, a, b) -> dict:
     """
     What part of the whole a filtered count or total is, in both periods: 306 late orders are 4.4% of all orders, 443
@@ -163,8 +168,9 @@ def share_of_all(con, context, m, period_a: str, period_b: str, a, b) -> dict:
     """
     if not m.additive or a is None or b is None:
         return {}
-    all_a, *_ = _metric_value(con, context, m, period_a, [])
-    all_b, *_ = _metric_value(con, context, m, period_b, [])
+    all_rows = whole_metric(context, m)
+    all_a, *_ = _metric_value(con, context, all_rows, period_a, [])
+    all_b, *_ = _metric_value(con, context, all_rows, period_b, [])
     if not all_a or not all_b:
         return {}
     return {"all_a": all_a, "all_b": all_b, "share_of_all_a_pct": round(100 * a / all_a, 2), "share_of_all_b_pct": round(100 * b / all_b, 2)}
@@ -181,7 +187,7 @@ def compare_periods(con: duckdb.DuckDBPyConnection, context: DatasetContext,
     summary = {"metric": metric, "unit": m.unit, "value_a": a, "value_b": b,
                "change": change, "pct_change": pct_change(a, b)}
     _with_filters(args, summary, fs)
-    if fs:
+    if fs or metric == context.question_metric:
         summary.update(share_of_all(con, context, m, period_a, period_b, a, b))
     return ToolResult(
         tool="compare_periods", args=args, summary=summary,

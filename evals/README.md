@@ -6,8 +6,8 @@ There are 8 questions from 5 fields, each asked twice on Haiku, for about $0.50 
 
 | Group | Questions | What the score shows |
 |---|---|---|
-| **Fresh** (5) | Flights, bike rentals, hospital stays, repeat customers, cancellations by channel | How the app does on questions it was never tuned for |
-| Practice (3) | Review scores, the May 2018 strike, lost accounts | Whether earlier fixes still hold |
+| **Fresh** (3) | Bike rentals, hospital stays, repeat customers | How the app does on questions it was never tuned for |
+| Practice (5) | Review scores, the May 2018 strike, lost accounts, and since the first round flights and cancellations by channel | Whether earlier fixes still hold |
 
 ## Three marks per answer
 

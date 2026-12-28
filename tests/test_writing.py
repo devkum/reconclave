@@ -46,7 +46,7 @@ def test_writing_problems_left_are_shown_as_warnings(tiny_db, tiny_context):
 
 def test_question_type_reaches_the_agent(tiny_db, tiny_context):
     plan = PLAN.model_copy(update={"question_type": "comparison"})
-    llm = FakeLLM(turns=[[tool(SUBMIT, findings([], headline="Delhi leads."))]])
+    llm = FakeLLM(turns=[[tool(SUBMIT, {**findings([], headline="Delhi leads."), "answer": "Delhi leads.", "other_numbers": []})]])
     run_analysis("Which city leads?", plan, tiny_context, llm, "claude-haiku-5-5", tiny_db)
     assert "Question type: comparison" in llm.chat_requests[0]["messages"][0]["content"]
 

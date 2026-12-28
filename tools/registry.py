@@ -123,6 +123,15 @@ class MixArgs(CheckArgs):
         "Found automatically when left out."))
 
 
+class GroupsArgs(BaseModel):
+    sql: str = Field(description=(
+        "One read-only SELECT with exactly two columns and ONE ROW PER UNIT, not one per group: the unit's group, and 1 or 0 "
+        "(it happened or not) or a number, e.g. SELECT plan, CASE WHEN closed_at IS NULL THEN 0 ELSE 1 END AS closed FROM "
+        "accounts. Include the units it did not happen to. Count each unit once: one row per customer, not one per month."))
+    unit: str = Field(description="What one row is, in plural words, e.g. 'accounts'.")
+    measure: str = Field(description="What is compared, in a few words, e.g. 'closed their account' or 'delivery days'.")
+
+
 class ExpectedArgs(BaseModel):
     metric: str
     period: str = Field(description="The period to judge. " + PERIOD_HELP)
@@ -223,6 +232,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
     Tool("outlier_effect", "The same comparison with and without unusually large or small values. Says "
          "whether the change holds without them. Use it when a total or average may be driven by a few rows.",
          CheckArgs, stats_tools.outlier_effect),
+    Tool("check_groups", "Is a gap between groups (channels, plans, regions) real, or could it be chance? One test over all "
+         "groups at once, for a rate (0/1 per customer) or an average. Use it for every question whether some groups do "
+         "something more than others, before naming a best or worst one.", GroupsArgs, stats_tools.check_groups),
     Tool("mix_vs_rate", "Splits the change in an average or rate (average order value, late rate) into a mix "
          "effect (the weight shifted between groups) and a rate effect (each group's own value changed). Use it "
          "whenever an average moved.", MixArgs, stats_tools.mix_vs_rate),

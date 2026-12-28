@@ -27,6 +27,7 @@ class ColumnProfile(BaseModel):
     min_value: Any = None      # smallest value (numbers and dates only)
     max_value: Any = None      # largest value (numbers and dates only)
     sample_values: list[Any] = []  # a few example values
+    note: str = ""             # what loading did to it, e.g. which time zone its times are shown in
 
 
 class TableProfile(BaseModel):
@@ -152,13 +153,27 @@ class DatasetContext(BaseModel):
     # The date one analysis uses for every table it can reach ("by purchase date"). Set by dated_by(), never by Claude.
     _analysis_date: str = PrivateAttr(default="")
 
+    # The name of the metric made for one question from the word it settles ("cancelled"). Set by defining(), never by Claude.
+    _question_metric: str = PrivateAttr(default="")
+
+    @property
+    def question_metric(self) -> str:
+        return self._question_metric
+
+    def defining(self, metric: "MetricDef") -> "DatasetContext":
+        """A copy that also has this metric, for one analysis only. The approved semantic layer stays as it is."""
+        copy = self.model_copy()
+        copy.metrics = [m for m in self.metrics if m.name != metric.name] + [metric]
+        copy._question_metric = metric.name
+        return copy
+
     @property
     def analysis_date(self) -> str:
         return self._analysis_date
 
     def dated_by(self, column: str) -> "DatasetContext":
         """A copy in which every tool puts rows in months by this date, written table.column ('' = each table's own)."""
-        copy = self.model_copy()
+        copy = self.model_copy()   # keeps the question's metric, if there is one
         copy._analysis_date = column if column in self.date_columns() else ""
         return copy
 

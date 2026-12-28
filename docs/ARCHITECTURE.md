@@ -17,10 +17,12 @@ is an open-ended agent loop. The AI explains and chooses; code calculates and ch
  4. Cleaning ───────────── Claude proposes SQL and recommends an action per issue;
     ▼                      code writes the action's SQL, checks it and previews the rows
                            ◆ CHECKPOINT 2: you choose an action per issue, approve each step
- 5. Analysis plan ──────── Claude turns your question into 3-6 steps and picks up to 3
+ 5. Analysis plan ──────── A word that is no column ("cancelled") is defined first: Claude gives
+    │                      2-3 ways to count it, code counts each, Claude picks one
+    │                      Claude turns your question into 3-6 steps and picks up to 3
     ▼                      statistical checks for this kind of question
                            "Why" questions also get a list of possible causes to test
-                           ◆ CHECKPOINT 3: you edit the plan, date, causes and checks
+                           ◆ CHECKPOINT 3: you edit the plan, definition, date, causes and checks
  6. Analytics agent ────── THE LOOP: Claude picks a tool → code runs it read-only →
     ▼                      result (t1, t2...) goes back → ... → submit_findings;
     │                      code checks every number against the result it cites, and
@@ -46,7 +48,7 @@ is an open-ended agent loop. The AI explains and chooses; code calculates and ch
 |---|---|---|
 | `core/` | database access, SQL guard, quality checks, cleaning and issue actions, statistics (`stats.py`), provenance, house style (`writing.py`), the one Claude wrapper (`llm.py`), number formatting | only `llm.py` |
 | `schemas/` | Pydantic models: the shape of everything passed between stages | no |
-| `tools/` | the 20 analysis tools the agent may call: generic ones (compare, breakdown, decompose, trend), the statistical lens (`stats_tools.py`) and product analytics (funnel, retention, active users). They build SQL from the semantic layer | no |
+| `tools/` | the 21 analysis tools the agent may call: generic ones (compare, breakdown, decompose, trend), the statistical lens (`stats_tools.py`) and product analytics (funnel, retention, active users). They build SQL from the semantic layer | no |
 | `agents/` | one module per AI step: build the prompt, call Claude, check the reply | yes |
 | `prompts/` | the instructions each agent sends, as Markdown | (read by agents) |
 | `dashboard/` | charts (`ChartSpec` → Plotly), KPI cards, readable findings tables (incl. losses/gains and statistics tables), the dashboard export | no |

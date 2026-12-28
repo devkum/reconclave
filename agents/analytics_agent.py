@@ -46,15 +46,17 @@ from typing import Callable
 from pydantic import ValidationError
 
 import config
-from agents.cause_agent import propose_causes
+from agents.cause_agent import measure_change, propose_causes
+from agents.definition_agent import count_way, definition_note, definition_text, settle_definition, with_definition
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
 from core.causes import add_untestable, settle_verdicts
 from core.consistency import cause_problems, fit_issues, gap_issues, missed_event, unexplained_note
+from core.completeness import missing_parts
 from core.provenance import check_findings
 from core.unique_counts import CAPPED, KINDS, limit_confidence, unique_count_issues
 from core.writing import finding_length_problems, finding_problems
-from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, PlanStep, ProvenanceIssue
+from schemas.analysis import CHECKS, AnalysisPlan, AnalysisResult, PlanDraft, PlanStep, ProvenanceIssue
 from schemas.context import DatasetContext
 from tools.base import ToolResult, resolve_table, table_date
 from tools.registry import TOOLS, result_for_ai, run_tool
@@ -162,16 +164,21 @@ def complete_plan(plan: AnalysisPlan, context: DatasetContext) -> None:
 
 def propose_plan(question: str, context: DatasetContext, llm, model: str, db_path: Path | None = None,
                  feedback: str = "", logger=None) -> AnalysisPlan:
-    """Claude turns your question into 3-6 steps for you to review, and for a "why" question lists causes to test."""
-    business = context_as_text(context, data_coverage(context, db_path))
+    """The key word of the question is settled first (agents/definition_agent.py). Then Claude turns your question into 3-6 steps for you to review, and for a "why" question lists causes to test."""
+    coverage = data_coverage(context, db_path)
+    definition = settle_definition(question, context, context_as_text(context, coverage), llm, model, db_path, feedback, logger)
+    context = with_definition(context, definition)
+    business = context_as_text(context, coverage)
+    if settled := definition_text(definition, context):
+        business += f"\n\n## How the key word is measured\n{settled}"
     prompt = (
         f"Question: {question}\n\n## Business context\n{business}"
         f"\n\n## Tools\n{tools_as_text()}"
     )
     if feedback:
         prompt += f"\n\nThe reviewer gave this feedback on an earlier plan. Follow it:\n{feedback}"
-    plan = llm.ask(stage="analysis_plan", system=load_prompt("analysis_plan"), prompt=prompt,
-                   output_schema=AnalysisPlan, model=model)
+    draft = llm.ask(stage="analysis_plan", system=load_prompt("analysis_plan"), prompt=prompt, output_schema=PlanDraft, model=model)
+    plan = AnalysisPlan(**draft.model_dump(), definition=definition)
     plan.analyst_notes, plan.possible_causes, plan.facts, plan.facts_problem = "", [], [], ""   # your box, and what is filled in below
     complete_plan(plan, context)
     if plan.question_type == "driver":
@@ -179,6 +186,18 @@ def propose_plan(question: str, context: DatasetContext, llm, model: str, db_pat
     if logger:
         logger.log("plan_proposed", question=question, plan=plan.model_dump())
     return plan
+
+
+def measure_again(plan: AnalysisPlan, context: DatasetContext, db_path: Path | None = None) -> None:
+    """The facts about the change once more: you picked another definition, or the plan is used on new data. No AI."""
+    with database.get_reader(db_path) as con:
+        for way in plan.definition.ways:
+            count_way(con, way, context)
+    context = with_definition(context, plan.definition)
+    if context.metric(plan.metric) is None and (plan.facts or plan.metric):   # its metric went with the old definition
+        plan.metric, plan.part = context.question_metric, ""
+    if plan.question_type == "driver":
+        plan.facts, plan.facts_problem = measure_change(plan, context, db_path)
 
 
 # ---------------------------------------------------------------------------
@@ -263,10 +282,12 @@ def estimate_continue_cost(run: AgentRun, extra: int) -> float:
     return per_call * (extra + 1)
 
 
-def plan_as_text(plan: AnalysisPlan) -> str:
+def plan_as_text(plan: AnalysisPlan, context: DatasetContext | None = None) -> str:
     """The approved plan as text for Claude, including anything the analyst added."""
     text = f"Question type: {plan.question_type}\n\n" + "\n".join(
         f"{n}. {s.step} (tool: {s.tool or 'your choice'})" for n, s in enumerate(plan.steps, start=1))
+    if context is not None and (settled := definition_text(plan.definition, context)):
+        text += f"\n\nHow the key word is measured (approved, so use it everywhere):\n{settled}"
     if plan.checks:   # The statistical lens, chosen at the plan step and approved by the reviewer
         text += "\n\nStatistical checks to run (on the main change and the main driver only):\n" + "\n".join(
             f"- {c}: {CHECKS[c]}" for c in plan.checks)
@@ -322,7 +343,7 @@ def run_analysis(
     run.system = (load_prompt("analytics_agent") + "\n\n## Business context\n"
                   + context_as_text(context, data_coverage(context, db_path)))
     run.messages = [{"role": "user", "content": (
-        f"Question: {question}\n\nApproved plan:\n{plan_as_text(plan)}\n\n"
+        f"Question: {question}\n\nApproved plan:\n{plan_as_text(plan, context)}\n\n"
         f"You may make at most {run.cap} tool calls, then call submit_findings."
     )}]
     if logger:
@@ -390,7 +411,7 @@ def agent_loop(run: AgentRun, context: DatasetContext, llm, db_path, logger, on_
 
     # One chance to fix each kind of problem. They are separate on purpose: a formatting slip must
     # not use up the chance to fix a number.
-    fixes_left = {"format": 1, "numbers": 1, "writing": 1, "causes": 1}
+    fixes_left = {"format": 1, "numbers": 1, "writing": 1, "causes": 1, "missing": 1}
     run.draft = None
     nudges_left = 1          # one reminder if Claude stops without submitting
     refusal_turns_left = 1   # one turn of refused tool calls after the step cap, then we stop
@@ -574,9 +595,11 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     causes = cause_problems(result, run.plan, run.results_by_id, context)
     missed, missed_note = missed_event(result, run.plan, run.results_by_id)
     unfinished = causes + [missed] * bool(missed)
+    missing = missing_parts(result, run.plan, run.results_by_id, context)
     if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0) or (
-            unfinished and fixes_left["causes"] > 0):
-        log("findings_rejected", reason="provenance" if issues else "causes" if unfinished else "writing", causes=unfinished,
+            unfinished and fixes_left["causes"] > 0) or (missing and fixes_left["missing"] > 0):
+        log("findings_rejected", reason="provenance" if issues else "causes" if unfinished else "missing" if missing else "writing",
+            causes=unfinished, missing=[m.problem for m in missing],
             issues=[i.model_dump() for i in issues + writing + too_long])
         content = ""
         if issues:
@@ -590,6 +613,10 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
             run.cap = max(run.cap, run.used + 2)   # room to run what is missing
             content += ("The work on causes is not finished:\n" + "\n".join(f"- {c}" for c in unfinished) + "\nTest what is "
                         "missing, then give every possible cause a verdict in `causes`.\n")
+        if missing and fixes_left["missing"] > 0:
+            fixes_left["missing"] -= 1
+            run.cap = max(run.cap, run.used + 2)
+            content += "The answer leaves out something the reader needs:\n" + "\n".join(f"- {m.problem}" for m in missing) + "\n"
         run.draft = (result, issues + writing)
         return {"type": "tool_result", "tool_use_id": req.id, "is_error": True,
                 "content": content + "Then call submit_findings again."}
@@ -602,7 +629,7 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
         causes = cause_problems(result, run.plan, run.results_by_id, context)
     result.unanswered += [c for c in causes if c not in result.unanswered]   # so Continue can finish them
     note = unexplained_note(run.results_by_id) if run.plan.question_type == "driver" else ""
-    for text in (note, missed_note):
+    for text in reversed([definition_note(run.plan.definition), note, missed_note, *(m.note for m in missing)]):   # the first one ends up on top
         if text and text not in result.caveats:
             result.caveats.insert(0, text)
     issues += writing

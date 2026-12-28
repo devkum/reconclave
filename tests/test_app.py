@@ -42,7 +42,9 @@ def submit_from_result(messages):
     t1 = json.loads(messages[-1]["content"][0]["content"])
     change = t1["summary"]["pct_change"]
     return [tool("submit_findings", {
-        "answer": "Revenue fell in November.", "caveats": [], "not_established": [], "next_questions": [],
+        "answer": f"Revenue fell from {t1['summary']['value_a']:,} to {t1['summary']['value_b']:,} in November.",
+        "other_numbers": [{"value": t1["summary"][k], "label": "revenue", "evidence": "t1"} for k in ("value_a", "value_b")],
+        "caveats": [], "not_established": [], "next_questions": [],
         "findings": [{"headline": f"Revenue changed by {change}%.", "detail": "",
                       "numbers": [{"value": change, "label": "change %", "evidence": "t1"}],
                       "confidence": "established"}],
@@ -403,3 +405,33 @@ def test_question_a_finding_then_accept_the_correction(app):
     html = state.report_path.read_text(encoding="utf-8")
     assert "Revenue fell in November." in html and "Fewer orders came in." in html
     assert '<ol class="takeaways">' in html and "The cities are not checked." in html   # approving keeps the takeaways
+
+
+def test_a_definition_can_be_changed_and_an_approved_plan_used_again(app):
+    at = app
+    llm = at.session_state["test_llm"]
+    ways = {"word": "big order", "ways": [
+        {"meaning": "Orders above 2,000", "table": "orders", "condition": "amount > 2000", "miscounts": "Bulk buyers."},
+        {"meaning": "Orders above 5,000", "table": "orders", "condition": "amount > 5000", "miscounts": "Few orders."}]}
+    llm.defines = True
+    llm.answers[3:4] = [ways, {"choice": 1, "reason": "Most people would call these big."}, {**PLAN, "metric": "big_order_orders"}]
+    for label in ["Use the demo e-commerce data", "Ask Claude to propose the semantic layer", "Approve and continue",
+                  "Approve all steps", "Apply the approved steps", "Continue: ask a question", "Propose an analysis plan"]:
+        click(at, label)
+    way = next(r for r in at.radio if r.label == "Count it as")
+    assert way.value == 1 and "Orders above 5,000 (" in way.options[1] and len(way.options) == 3
+    way.set_value(2)
+    at.run()
+    before = at.session_state["state"].plan.facts[0]
+    click(at, "Approve plan and run the analysis")
+    state = at.session_state["state"]
+    assert state.plan.definition.choice == 2 and state.plan.facts[0] != before   # measured again, the new way
+    assert '"Big order" is counted as: orders above 5,000.' in state.analysis.result.caveats
+
+    # The same question again: the approved plan comes back without a call to Claude, your choice included.
+    calls = llm.calls
+    click(at, "✓ 6. Ask a question")
+    click(at, "Use the approved plan")
+    click(at, "Yes, redo the later steps")
+    assert "Checkpoint 3" in at.title[0].value and llm.calls == calls
+    assert next(r for r in at.radio if r.label == "Count it as").value == 2

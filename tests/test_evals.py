@@ -216,7 +216,7 @@ def save(folder, results):
 
 
 def test_two_of_two_is_reliable_and_a_crash_is_a_fail(tmp_path):
-    save(tmp_path, [result_of("bikes", 1), result_of("bikes", 2), result_of("flights", 1), result_of("flights", 2, passed=False),
+    save(tmp_path, [result_of("bikes", 1), result_of("bikes", 2), result_of("repeat_customers", 1), result_of("repeat_customers", 2, passed=False),
                     result_of("hospital", 1, crash="stopped"), result_of("hospital", 2, passed=False),
                     result_of("strike", 1), result_of("strike", 2)])
     card = scorecard.write_all(tmp_path)

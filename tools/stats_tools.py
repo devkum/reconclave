@@ -6,6 +6,7 @@ Every result carries its SQL, so every number can be traced, and a plain-words v
 quotes the verdict instead of interpreting a p-value itself.
 
   check_change     is a change real or could it be noise? (the right test for the kind of metric)
+  check_groups     is a gap between groups (plans, channels, regions) real or could it be chance?
   outlier_effect   does the conclusion survive without the extreme values?
   mix_vs_rate      did an average move because each group changed, or because the mix of groups changed?
   expected_range   is this period's value outside what is normal for this metric?
@@ -30,9 +31,10 @@ import duckdb
 
 import config
 from core import stats
+from core.query_checks import repeat_problem
 from schemas.context import DatasetContext
 from tools.base import (
-    ToolError, ToolResult, get_dimension, get_metric, metric_base_sql, parse_filters, parse_period, pct_change,
+    QueryError, ToolError, ToolResult, get_dimension, get_metric, metric_base_sql, parse_filters, parse_period, pct_change,
     dated_source, period_filter, q, resolve_table, run_query, table_date, time_column,
 )
 from tools.generic import (AVG_OF, BLANK, NO_DATA, _metric_value, _segments, _with_filters, find_count_metric,
@@ -151,6 +153,58 @@ def check_change(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
                       summary=summary, columns=list(row), rows=[row], row_count=1, sql=sql, tables_used=tables,
                       note=("p_value: how often random noise alone would give a gap this big if nothing had "
                             "changed. ci_low to ci_high: the range the true difference very likely sits in (95%)."))
+
+
+MAX_TESTED_GROUPS = 50
+SMALL_GROUP = 5      # a group in which fewer than this many cases are expected can't be tested
+
+
+def check_groups(con: duckdb.DuckDBPyConnection, context: DatasetContext, sql: str, unit: str, measure: str) -> ToolResult:
+    """
+    Is the gap between groups bigger than chance? The query gives one row per unit (customer, order): its group, and
+    either 0/1 (it happened or not) or a number. Rates get one chi-square test over all groups, averages Welch's ANOVA.
+    """
+    columns, _, _ = run_query(con, f"SELECT * FROM ({sql.strip().rstrip(';')}) AS units LIMIT 1")
+    if len(columns) != 2:
+        raise ToolError(f"The query must return exactly two columns, the group and the value. It returns {len(columns)}: {', '.join(columns)}.")
+    if repeats := repeat_problem(con, sql):
+        raise QueryError(repeats)
+    group, value = (q(c) for c in columns)
+    try:
+        _, rows, ran = run_query(con, (
+            f"SELECT CAST({group} AS VARCHAR) AS segment, COUNT(*) AS units, AVG(CAST({value} AS DOUBLE)) AS mean, "
+            f"VAR_SAMP(CAST({value} AS DOUBLE)) AS var, CAST(SUM(CAST({value} AS DOUBLE)) AS DOUBLE) AS total, "
+            f"COUNT(*) FILTER (WHERE CAST({value} AS DOUBLE) NOT IN (0, 1)) AS other_values "
+            f"FROM ({sql.strip().rstrip(';')}) AS units WHERE {value} IS NOT NULL GROUP BY 1 ORDER BY 3 DESC"))
+    except ToolError as e:
+        raise ToolError(f"{e} The second column must be a number, or 1 when it happened and 0 when it didn't.")
+    if not 2 <= len(rows) <= MAX_TESTED_GROUPS:
+        raise ToolError(f"The query gives {len(rows)} group(s). Compare 2 to {MAX_TESTED_GROUPS}: the first column is the group, one row "
+                        "per unit in the second.")
+    rates = not any(r["other_values"] for r in rows)
+    n = sum(r["units"] for r in rows)
+    overall = sum(r["total"] for r in rows) / n
+    big_enough = (lambda r: r["units"] * min(overall, 1 - overall) >= SMALL_GROUP) if rates else (lambda r: r["units"] >= SMALL_GROUP)
+    tested, small = [r for r in rows if big_enough(r)], [r for r in rows if not big_enough(r)]
+    test = (stats.rates_test([(round(r["total"]), r["units"]) for r in tested]) if rates else
+            stats.averages_test([(r["mean"], r["var"] or 0, r["units"]) for r in tested]))
+    name, scale = ("rate_pct", 100) if rates else ("average", 1)
+    shown = [{"segment": r["segment"] if r["segment"] is not None else BLANK, "units": r["units"],
+              **({"cases": round(r["total"])} if rates else {}), name: round(scale * r["mean"], 2)} for r in rows]
+    summary = _round({"unit": unit, "measure": measure, "units": n, f"overall_{name}": scale * overall, "test": test["method"],
+                      "p_value": test["p_value"], "verdict": test["verdict"],
+                      "significant": test["p_value"] is not None and test["p_value"] < 0.05})
+    if len(tested) >= 2:
+        top, low = tested[0], tested[-1]
+        summary |= {"highest": top["segment"], f"highest_{name}": round(scale * top["mean"], 2), "lowest": low["segment"],
+                    f"lowest_{name}": round(scale * low["mean"], 2), "gap": round(scale * (top["mean"] - low["mean"]), 2)}
+    if small:
+        summary["too_small_to_test"] = [r["segment"] for r in small]
+    note = ("The test looks at all groups at once, so it already allows for one of them always coming out highest. "
+            + ("When it could be noise, the answer is that there is no clear difference: name no best or worst group."
+               if not summary["significant"] else "It says that the groups differ, not why."))
+    return ToolResult(tool="check_groups", args={"sql": sql, "unit": unit, "measure": measure}, summary=summary,
+                      columns=list(shown[0]), rows=shown, row_count=len(shown), sql=[ran], note=note)
 
 
 # ---------------------------------------------------------------------------

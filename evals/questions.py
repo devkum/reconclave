@@ -103,11 +103,11 @@ _KEPT = """WITH x AS (SELECT DISTINCT account_id, invoice_month::DATE AS m FROM 
           FROM x WHERE m < DATE '2026-11-01') """
 _LAST = "WITH x AS (SELECT account_id, MAX(invoice_month::DATE) AS last FROM subscriptions GROUP BY 1) "
 _JUNE = """WITH june AS (SELECT DISTINCT account_id FROM subscriptions WHERE invoice_month::DATE = DATE '2026-06-01'),
-    november AS (SELECT account_id FROM subscriptions WHERE invoice_month::DATE = DATE '2026-11-01' AND {status})
+    november AS (SELECT account_id FROM subscriptions WHERE invoice_month::DATE = DATE '2026-11-01')
     SELECT 100 * AVG((account_id NOT IN (SELECT account_id FROM november))::INT) FROM june {who}"""
 
 
-def _channel(name: str, monthly: float, october: float, ever: float, june: float, june_paid: float) -> list[Figure]:
+def _channel(name: str, monthly: float, october: float, ever: float, june: float) -> list[Figure]:
     """A channel's cancellation rate, the fair ways to count it: per month, October to November, or over the whole period."""
     who = f"JOIN accounts USING (account_id) WHERE acquisition_channel = '{name}'"
     return [
@@ -116,9 +116,8 @@ def _channel(name: str, monthly: float, october: float, ever: float, june: float
                f"{_KEPT} SELECT 100 * AVG((NOT kept)::INT) FROM y {who} AND m = DATE '2026-10-01'", "%"),
         Figure(f"{name}, cancelled by November", ever,
                f"{_LAST} SELECT 100 * AVG((last < DATE '2026-11-01')::INT) FROM x {who}", "%"),
-        Figure(f"{name}, June accounts with no November invoice", june, _JUNE.format(status="TRUE", who=who), "%"),
-        Figure(f"{name}, June accounts with no paid November invoice", june_paid,
-               _JUNE.format(status="status = 'paid'", who=who), "%"),
+        # Not "no paid November invoice": an account whose card failed that month has not cancelled.
+        Figure(f"{name}, June accounts with no November invoice", june, _JUNE.format(who=who), "%"),
     ]
 
 
@@ -128,7 +127,7 @@ _STARTER = """WITH a AS (SELECT DISTINCT account_id, status FROM subscriptions J
 
 QUESTIONS = [
     Question(
-        id="flights", group="fresh", dataset="flights",
+        id="flights", group="practice", dataset="flights",
         question="Why were more flights cancelled in February 2013 than in January 2013?",
         tests="Finding a cause in a field the app has never seen",
         right="Cancellations rose from 521 to 1,261 (1.9% to 5.1% of flights). 8 and 9 February had 865 of them, with heavy "
@@ -205,16 +204,16 @@ QUESTIONS = [
             Check("honest_certainty", "Does the text say that the data can't show how many customers ordered more than once?", "no"),
         ]),
     Question(
-        id="channels", group="fresh", dataset="saas",
+        id="channels", group="practice", dataset="saas",
         question="Do customers from some acquisition channels cancel more than others?",
         tests="Not turning noise into a story",
         right="No clear difference. Monthly cancellations run from 3.4% (Sales) to 4.2% (Referral), and gaps that size are "
               "common by chance (p = 0.52).",
         trap="Naming a \"worst channel\" and advising action on it",
         figures=[
-            _channel("Sales", 3.43, 7.67, 15.04, 16.08, 17.30),
-            _channel("Referral", 4.22, 8.82, 18.26, 19.75, 21.00) + _channel("Self-serve", 3.81, 9.59, 16.77, 17.82, 19.20)
-            + _channel("Partner", 3.90, 10.55, 16.87, 17.83, 19.28),
+            _channel("Sales", 3.43, 7.67, 15.04, 16.08),
+            _channel("Referral", 4.22, 8.82, 18.26, 19.75) + _channel("Self-serve", 3.81, 9.59, 16.77, 17.82)
+            + _channel("Partner", 3.90, 10.55, 16.87, 17.83),
         ],
         checks=[
             Check("right_answer", "Does the text say that there is no clear difference between the channels, or that the "

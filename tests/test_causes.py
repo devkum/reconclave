@@ -198,7 +198,8 @@ def test_one_finding_uses_one_date(shop):
 
 
 def answer(**extra) -> dict:
-    return {"answer": "Late orders.", "findings": [], "caveats": [], "not_established": [], "next_questions": [], **extra}
+    return {"answer": "The score fell from 4.6 to 3.4 because of late orders.",
+            "other_numbers": [{"value": v, "label": "score", "evidence": "t1"} for v in (4.6, 3.4)], "findings": [], "caveats": [], "not_established": [], "next_questions": [], **extra}
 
 
 def test_every_possible_cause_gets_a_verdict(shop):
@@ -345,7 +346,7 @@ def test_a_header_retry_costs_no_tool_call(shop):
             "headers": {"orders": "All of the orders that customers placed"}}
     plan = AnalysisPlan(question="How many?", question_type="snapshot", steps=[{"step": "Count", "tool": "run_sql"}])
     llm = FakeLLM(turns=[[tool("run_sql", long)], [tool("run_sql", {**long, "headers": {"orders": "Orders (all of them, every status)"}})],
-                         [tool(SUBMIT, answer())]])
+                         [tool(SUBMIT, answer(other_numbers=[], answer="Many."))]])
     done = run_analysis("How many?", plan, shop[1], llm, "fake", shop[0])
     assert done.tool_calls[0].result.free_retry and not done.tool_calls[1].result.error
     assert (len(done.tool_calls), done.used) == (2, 1)

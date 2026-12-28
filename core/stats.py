@@ -9,6 +9,8 @@ fetch the numbers with SQL and call these. Each one answers a question an analys
   welch_test(a, b)            are two averages really different, or is it noise? (Welch's t-test)
   proportion_test(...)        are two rates (late %, conversion %) really different? (two-proportion z-test)
   count_test(a, b, ...)       did a count really change, given normal random variation? (Poisson test)
+  rates_test(groups)          do several groups have really different rates? (chi-square test)
+  averages_test(groups)       do several groups have really different averages? (Welch's ANOVA)
   verdict(p)                  the p-value in words: "clear", "probably real", "could be noise"
   expected_range(history)     what range is normal for this metric, judged from its own past?
   pearson / spearman          do two things move together? (with "not a cause" always attached)
@@ -67,6 +69,34 @@ def incomplete_beta(a: float, b: float, x: float) -> float:
     if x < (a + 1) / (a + b + 2):
         return front * _beta_cf(a, b, x) / a
     return 1 - front * _beta_cf(b, a, 1 - x) / b
+
+
+def chi_square_p(x: float, df: int) -> float:
+    """How often chance alone gives a chi-square statistic at least this big (the upper incomplete gamma function)."""
+    if x <= 0:
+        return 1.0
+    a, half = df / 2, x / 2
+    front = math.exp(a * math.log(half) - half - math.lgamma(a))
+    if half < a + 1:   # the series converges fast here, the continued fraction below everywhere else
+        term = total = 1 / a
+        for n in range(1, 1000):
+            term *= half / (a + n)
+            total += term
+            if term < total * 1e-15:
+                break
+        return max(0.0, 1 - front * total)
+    b = half + 1 - a
+    c, d = 1e300, 1 / b
+    h = d
+    for n in range(1, 1000):
+        an = -n * (n - a)
+        b += 2
+        d = 1 / (an * d + b)
+        c = b + an / c
+        h *= c * d
+        if abs(c * d - 1) < 1e-15:
+            break
+    return min(1.0, front * h)
 
 
 def t_two_sided_p(t: float, df: float) -> float:
@@ -268,6 +298,37 @@ def proportion_test(hits_a: int, n_a: int, hits_b: int, n_b: int) -> dict:
     return {"method": "two-proportion z-test", "n_a": n_a, "n_b": n_b, "rate_a": pa, "rate_b": pb,
             "difference": diff, "ci_low": diff - 1.96 * se, "ci_high": diff + 1.96 * se,
             "p_value": p, "verdict": verdict(p)}
+
+
+def rates_test(groups: list[tuple[int, int]]) -> dict:
+    """
+    Do several groups really have different rates? groups: (how many it happened to, how many there are) per group.
+    One chi-square test over all of them. Testing the highest against the lowest instead would find a "worst group" in
+    pure chance, because with enough groups one of them always comes out worst.
+    """
+    n, hits = sum(size for _, size in groups), sum(h for h, _ in groups)
+    if len(groups) < 2 or not 0 < hits < n:
+        return {"method": "chi-square test", "p_value": None, "verdict": "not enough data to test"}
+    rate = hits / n
+    x = sum((h - size * rate) ** 2 / (size * rate * (1 - rate)) for h, size in groups)
+    p = chi_square_p(x, len(groups) - 1)
+    return {"method": "chi-square test", "p_value": p, "verdict": verdict(p, "a gap this size between groups")}
+
+
+def averages_test(groups: list[tuple[float, float, int]]) -> dict:
+    """The same for averages: Welch's ANOVA, which allows groups of unequal spread. groups: (average, variance, size)."""
+    k = len(groups)
+    if k < 2 or any(size < 2 for _, _, size in groups) or not any(var for _, var, _ in groups):
+        return {"method": "Welch's ANOVA", "p_value": None, "verdict": "not enough data to test"}
+    tiny = 1e-12 * max(var for _, var, _ in groups)   # a group in which every value is the same
+    weights = [size / max(var, tiny) for _, var, size in groups]
+    total = sum(weights)
+    centre = sum(w * m for w, (m, _, _) in zip(weights, groups)) / total
+    lam = sum((1 - w / total) ** 2 / (size - 1) for w, (_, _, size) in zip(weights, groups))
+    f = (sum(w * (m - centre) ** 2 for w, (m, _, _) in zip(weights, groups)) / (k - 1)) / (1 + 2 * (k - 2) / (k * k - 1) * lam)
+    df2 = (k * k - 1) / (3 * lam)
+    p = incomplete_beta(df2 / 2, (k - 1) / 2, df2 / (df2 + (k - 1) * f))
+    return {"method": "Welch's ANOVA", "p_value": p, "verdict": verdict(p, "a gap this size between groups")}
 
 
 def count_test(count_a: float, count_b: float, exposure_a: float = 1, exposure_b: float = 1) -> dict:

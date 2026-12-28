@@ -27,9 +27,19 @@ import config
 from core import sql_guard
 
 
+TIME_ZONE = "UTC"   # never the computer's own: a file must give the same dates in New York and in Delhi (D74)
+
+
+def connect(path: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    """Open a database that reads times the same way on every computer."""
+    con = duckdb.connect(path, read_only=read_only)
+    con.execute(f"SET TimeZone = '{TIME_ZONE}'")
+    return con
+
+
 def get_reader(db_path: Path | None = None) -> duckdb.DuckDBPyConnection:
     """Open the database in read-only mode."""
-    return duckdb.connect(str(db_path or config.DATABASE_PATH), read_only=True)
+    return connect(str(db_path or config.DATABASE_PATH), read_only=True)
 
 
 def get_catalog(con: duckdb.DuckDBPyConnection) -> dict[str, set[str]]:
@@ -68,14 +78,14 @@ def write_clean_table(table_name: str, select_sql: str, db_path: Path | None = N
     path = str(db_path or config.DATABASE_PATH)
 
     # Check the SELECT against the current tables, using a read-only connection.
-    with duckdb.connect(path, read_only=True) as reader:
+    with connect(path, read_only=True) as reader:
         catalog = get_catalog(reader)
     check = sql_guard.validate_sql(select_sql, catalog, add_limit=False)
     if not check.ok:
         raise ValueError(f"Refused by SQL guard: {check.error}")
 
     # Only now open a writable connection, run one CREATE TABLE ... AS SELECT, and close.
-    with duckdb.connect(path) as writer:
+    with connect(path) as writer:
         writer.execute(f"CREATE OR REPLACE TABLE {table_name} AS {check.sql}")
         return writer.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
 
@@ -84,7 +94,7 @@ def drop_clean_table(table_name: str, db_path: Path | None = None) -> None:
     """Delete a clean_* table (used to undo cleaning). Refuses any other name, so raw data can't be dropped."""
     if not table_name.startswith(config.CLEAN_TABLE_PREFIX) or not table_name.replace("_", "").isalnum():
         raise ValueError(f"Refused: can only drop tables starting with '{config.CLEAN_TABLE_PREFIX}', got '{table_name}'.")
-    with duckdb.connect(str(db_path or config.DATABASE_PATH)) as writer:
+    with connect(str(db_path or config.DATABASE_PATH)) as writer:
         writer.execute(f"DROP TABLE IF EXISTS {table_name}")
 
 

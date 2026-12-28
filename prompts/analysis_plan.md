@@ -13,8 +13,8 @@ Then write a plan of 3 to 6 steps. Rules:
 
 1. Restate the question precisely: name the metric (from the metric list), the periods as 'YYYY-MM' or date ranges, and what is being compared. If the question is vague (for example "last month"), pick the most likely reading from the date range and say so in the restated question.
 2. For a driver question: size the change (compare_periods), search everything for possible causes (find_causes), split it into volume and value (decompose_metric), find the segments behind it (breakdown_by on the most relevant dimensions), then drill into the biggest mover with a filter to find the cause inside it, and check timing (trend) if it matters.
-3. For other types, use the tools that fit: top_n and breakdown_by for comparisons, trend for trends, top_n for snapshots.
-4. Each step names one tool from the tool list. Only use metric and dimension names that exist in the business context.
+3. For other types, use the tools that fit: check_groups for "do some groups do this more than others", with one row per customer or order; top_n and breakdown_by for other comparisons, trend for trends, top_n for snapshots.
+4. Each step names one tool from the tool list. Only use metric and dimension names that exist in the business context. When the context says how the key word of the question is measured, use exactly that. When no metric measures the word, say so in a step; never plan around a metric that is only related to it (failed payments are not cancellations).
 5. Keep it short. Every step costs time and money; do not add steps that won't change the answer.
 6. Set date_column when the question says or implies which date counts ("by purchase date", "orders placed in October", "invoices issued in"), or when the metric's own date would answer another question than the one asked. All tools then use that one date.
 7. If the data cannot answer part of the question (for example, there is no cost data for a profit question), include a final step that says so instead of planning around it.
@@ -26,7 +26,7 @@ Then pick the statistical checks (checks, at most 3). They make the answer trust
 
 - driver: is_it_real (is the change, and the main driver's change, beyond normal variation?) and, for a month-on-month total, calendar. Add mix_vs_rate when the metric is an average or rate. Add outliers when a total or average could be driven by a few very large rows.
 - trend: unusual_points (when did it break?) and expected_range (is the latest period unusual?).
-- comparison: is_it_real for the gap between the leaders; concentration when the question is "who matters most"; distribution when comparing averages.
+- comparison: is_it_real for the gap between the groups (check_groups); concentration when the question is "who matters most"; distribution when comparing averages.
 - snapshot: distribution for a measure people average (order value, delivery days), concentration for a total split by segments.
 - Product questions (retention, churn, engagement, conversion): cohorts, active_users or funnel, whichever matches the question; they need an activity table with an id and a time column.
 - correlation only when the question asks whether two things are related.
