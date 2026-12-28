@@ -19,7 +19,7 @@ with headers in words and a one-line takeaway written by code from the tool's ow
 
 from core.formatting import even_decimals, format_change, format_period, format_value
 from core.naming import filter_words, label, value_text, words
-from dashboard.charts import MIN_EXPLAINED_PCT
+from dashboard.charts import stands_out
 from tools.base import ToolResult
 
 STATS_TOOLS = {"check_change", "outlier_effect", "mix_vs_rate", "expected_range", "calendar_check",
@@ -238,7 +238,7 @@ def groups_table(cid: str, r: ToolResult, context):
     whole = s.get("pct_change") if percent else s.get("change")
     change = lambda v: format_change(v, "percent" if percent else unit)
     best = r.rows[0]
-    others = sorted((x for x in r.rows[1:] if x["explained_pct"] >= MIN_EXPLAINED_PCT), key=lambda x: x["explained_pct"], reverse=True)
+    others = sorted((x for x in r.rows[1:] if stands_out(x)), key=lambda x: x["explained_pct"], reverse=True)
     top = [best, *others][:CAUSE_ROWS]
     first = ["Nothing", "", "", format_value(s["value_a"], unit), format_value(s["value_b"], unit), change(whole), ""]
     rows = [first] + [[group_label(x), format_value(x["share_a_pct"], "share"), format_value(x["share_b_pct"], "share"),
@@ -256,7 +256,7 @@ def groups_table(cid: str, r: ToolResult, context):
         header=["Left out", f"Share {a}", f"Share {b}", a, b, "Change without it", "Explains"], rows=rows,
         numeric=[False] + [True] * 6, sources=[cid],
         driver=f"Leaving out {group_label(best)}, the change is {rows[1][5]} instead of {rows[0][5]}.",
-        note="Groups overlap, so what they explain doesn't add up to 100%.")
+        note="Groups overlap, so what they explain doesn't add up to 100%. Big groups that moved like all the others are left out.")
 
 
 def metrics_table(cid: str, r: ToolResult, context):

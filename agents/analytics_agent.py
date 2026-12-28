@@ -50,7 +50,7 @@ from agents.cause_agent import propose_causes
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
 from core.causes import add_untestable, settle_verdicts
-from core.consistency import cause_problems, fit_issues, unexplained_note
+from core.consistency import cause_problems, fit_issues, gap_issues, unexplained_note
 from core.provenance import check_findings
 from core.unique_counts import CAPPED, KINDS, limit_confidence, unique_count_issues
 from core.writing import finding_length_problems, finding_problems
@@ -544,7 +544,7 @@ def number_feedback(issues: list[ProvenanceIssue]) -> str:
 
 def writing_feedback(issues: list[ProvenanceIssue]) -> str:
     listed = "\n".join(f"- {'Answer or notes' if i.finding == 0 else f'Finding {i.finding}'}: {i.problem}" for i in issues)
-    return "The writing breaks the house style:\n" + listed + "\nRewrite those parts.\n"
+    return "The writing breaks the house style, or says more than the data shows:\n" + listed + "\nRewrite those parts.\n"
 
 
 def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: DatasetContext,
@@ -568,7 +568,7 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
         return {}
 
     issues = number_issues(result, run.results_by_id, context, db_path)
-    writing = writing_issues(result)
+    writing = writing_issues(result) + gap_issues(result, context)
     too_long = length_issues(result)
     add_untestable(result, run.plan)
     causes = cause_problems(result, run.plan, run.results_by_id)

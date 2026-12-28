@@ -63,7 +63,8 @@ def cause_rows(run) -> list[dict]:
     """The possible causes and what became of each, supported ones first."""
     order = list(CAUSE_WORDS)
     return [{"cause": c.cause, "verdict": CAUSE_WORDS[c.verdict],
-             "explains": format_value(c.explains_pct, "share") if c.explains_pct is not None else "",
+             "explains": "" if c.explains_pct is None else
+             format_value(c.explains_pct, "share") + (" (its size)" if c.only_its_size else ""),
              "reason": c.reason, "sources": ", ".join(c.evidence)}
             for c in sorted(run.result.causes, key=lambda c: (order.index(c.verdict), -(c.explains_pct or 0)))]
 

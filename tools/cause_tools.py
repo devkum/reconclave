@@ -32,14 +32,15 @@ import duckdb
 
 from schemas.context import ColumnInfo, DatasetContext, MetricDef
 from tools.base import (
-    ToolError, ToolResult, get_metric, linked, metric_base_sql, parse_filters, parse_period, pct_change,
-    period_filter, q, reachable, run_query, table_date, time_column,
+    SEVERAL, ToolError, ToolResult, get_metric, linked, metric_base_sql, parse_filters, parse_period, pct_change,
+    period_filter, q, run_query, table_date, time_column,
 )
 from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters
 
 MAX_GROUPS = 200        # a dimension with more values than this is an id in disguise
 MAX_SHARE = 0.80        # leaving out nearly everything says nothing about the group
 MIN_SHARE = 0.005       # a handful of rows can't be told from noise
+MAX_MIXED = 0.50        # a split where most rows match several values says little
 PER_DIMENSION = 2       # groups tested exactly per dimension, and shown
 SHOWN_GROUPS = 10
 MAIN_CAUSE_PCT = 50     # below this, no single group explains most of the change
@@ -73,12 +74,10 @@ def scan_dimensions(context: DatasetContext, m: MetricDef) -> tuple[list[ColumnI
         own = c.table == m.table and (c.column.lower() in m.expression.lower())
         if own or any(x.column in built_from and x.column in m.expression for x in context.columns if x.table == m.table):
             continue   # splitting a score by the score itself explains everything and nothing
-        if reachable(context, m.table, c.table):
+        if linked(context, m.table, c.table):
             use.append(c)
         else:
-            unlinked[f"{c.table}.{c.column}"] = (
-                f"one row of {m.table} can match several rows of {c.table}" if linked(context, m.table, c.table) else
-                f"no link between {m.table} and {c.table}")
+            unlinked[f"{c.table}.{c.column}"] = f"no link between {m.table} and {c.table}"
     return use, unlinked
 
 
@@ -97,13 +96,16 @@ def _without(con, context, m, dim, segment, periods, filters) -> tuple[list[floa
 
 
 def scan_groups(con, context, m, dim: ColumnInfo, period_a: str, period_b: str, a: float, b: float,
-                filters) -> tuple[list[dict], list[str], bool]:
-    """The groups of one dimension that explain most of the change: (rows, sql, was it worth scanning)."""
+                filters) -> tuple[list[dict], list[str], str]:
+    """The groups of one dimension that explain most of the change: (rows, sql, why it couldn't be scanned or '')."""
     segments, ran, _, _, _ = _segments(con, context, m, f"{dim.table}.{dim.column}", period_a, period_b, filters)
     if not 2 <= len(segments) <= MAX_GROUPS:
-        return [], [], len(segments) < 2
+        return [], [], "" if len(segments) < 2 else "too many groups"
     na, nb = sum(s["rows_a"] or 0 for s in segments), sum(s["rows_b"] or 0 for s in segments)
     growth = b / a if a else 0
+    mixed = next((s for s in segments if s["segment"] == SEVERAL), None)
+    if mixed and nb and (mixed["rows_b"] or 0) > MAX_MIXED * nb:
+        return [], [ran], f"most rows of {m.table} match several values"
 
     def rough(s) -> float:
         """How far the group pulled the total away from where it would have gone. Only used to pick candidates."""
@@ -128,7 +130,7 @@ def scan_groups(con, context, m, dim: ColumnInfo, period_a: str, period_b: str, 
                          "share_b_pct": round(100 * share_b, 1), "value_a": s["value_a"], "value_b": s["value_b"],
                          "change_without": round(found[0], 4), "explained_pct": round(found[1], 1),
                          "beyond_size_pct": round(max(0.0, found[1] - size), 1)})
-    return rows, sql, True
+    return rows, sql, ""
 
 
 def daily_rows(con, context, m, start: date, end: date, filters) -> tuple[dict[date, int], str]:
@@ -256,16 +258,20 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
 
     dims, unlinked = scan_dimensions(context, m)
     already = {(f.dimension.table, f.dimension.column) for f in fs}
-    rows, sql, scanned = [], [s1, s2], []
+    rows, sql, scanned, best = [], [s1, s2], [], {}
     for dim in dims:
         if (dim.table, dim.column) in already:
             continue
-        found, ran, fits = scan_groups(con, context, m, dim, period_a, period_b, a, b, fs)
+        found, ran, why_not = scan_groups(con, context, m, dim, period_a, period_b, a, b, fs)
         rows, sql = rows + found, sql + ran
-        if fits:
-            scanned.append(f"{dim.table}.{dim.column}")
-        else:
-            unlinked[f"{dim.table}.{dim.column}"] = "too many groups"
+        if why_not:
+            unlinked[f"{dim.table}.{dim.column}"] = why_not
+            continue
+        scanned.append(f"{dim.table}.{dim.column}")
+        top = max(found, key=lambda x: (x["beyond_size_pct"], x["explained_pct"]), default=None)
+        if top:
+            best[dim.column] = {"group": top["group"], "explained_pct": top["explained_pct"],
+                                "beyond_size_pct": top["beyond_size_pct"]}
 
     days = []
     for period in (period_a, period_b):
@@ -283,7 +289,7 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
     summary = {"metric": metric, "period_a": label_a, "period_b": label_b, "value_a": a, "value_b": b,
                "change": round(b - a, 4), "pct_change": pct_change(a, b),
                "change_without_is": "% change" if adds_up(m) else "change in the metric's own unit",
-               "top_explained_pct": top, "groupings_scanned": len(scanned),
+               "top_explained_pct": top, "groupings_scanned": len(scanned), "best_group_per_split": best,
                "other_metrics": other_metrics(con, context, m, period_a, period_b, filters), "unusual_days": spikes}
     if unlinked:
         summary["not_scanned"] = unlinked

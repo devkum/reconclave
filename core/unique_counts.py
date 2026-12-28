@@ -40,7 +40,7 @@ from tools.base import (
 from tools.generic import BLANK
 
 KINDS = ("double_count", "unconfirmed_total")
-CAPPED = (*KINDS, "parts_mismatch", "mixed_dates", "unexplained")   # a finding with one of these can't be established
+CAPPED = (*KINDS, "parts_mismatch", "mixed_dates", "unexplained", "wrong_ranking")   # a finding with one of these can't be established
 # Different words for the same thing: "customers" may well be what the data calls account_id. Users are
 # left out, because one account can have many.
 PEOPLE = {"account", "customer", "client", "subscriber", "buyer", "shopper"}

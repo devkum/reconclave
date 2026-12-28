@@ -7,21 +7,29 @@ sales peak on 24 November. Reviews are written days after the order, often in th
 state is two joins away from the review.
 """
 
+import shutil
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 
+import orchestrator
 from agents.analytics_agent import SUBMIT, complete_plan, propose_plan, run_analysis
+from agents.report_agent import check_draft
 from core import cleaning, database
-from core.causes import check_causes, measured_share, settle_verdicts
-from core.consistency import cause_problems, date_problem, part_problem, unexplained_note
+from core.causes import check_causes, fair_verdict, measured_share, settle_verdicts
+from core.claims import missing_problem, ranking_problem
+from core.consistency import cause_problems, date_problem, fit_issues, part_problem, unexplained_note
+from core.query_checks import on_clean_tables
 from core.semantic_checks import check_context
 from dashboard.charts import build_figure, chart_rows, default_spec
+from dashboard.stats_tables import groups_table
 from dashboard.tables import finding_tables, shown_columns
 from reports.slides import excel_format
 from schemas.analysis import AnalysisPlan, AnalysisResult, CauseVerdict, Finding, PossibleCause
 from schemas.context import DatasetContext
+from schemas.report import ChartSpec, ReportDraft
 from tests.fakes import FakeLLM, tool
 from tools.base import ToolError, ToolResult, join_path
 from tools.registry import run_tool
@@ -145,7 +153,9 @@ def test_the_scan_finds_the_cause_without_being_told(shop):
     assert state["beyond_size_pct"] < 10                            # both states moved alike: size alone explains nothing
     assert r.summary["unusual_days"][0]["day"] == "2026-11-24"
     assert {m["metric"] for m in r.summary["other_metrics"]} == {"order_count", "paid"}
-    assert "payments.method" in r.summary["not_scanned"]
+    assert r.summary["best_group_per_split"]["delivery_result"] == {"group": "Late", "explained_pct": 100, "beyond_size_pct": 60}
+    assert not any(c in str(groups_table("t1", r, shop[1]).rows) for c in ("card", "North", "South"))   # they moved like the rest
+    assert "not_scanned" not in r.summary       # payments are on the many side, and are still measured
 
 
 def test_when_nothing_stands_out_the_rest_is_called_unexplained(shop):
@@ -265,9 +275,9 @@ def test_supported_needs_a_measured_effect(shop):
         verdict("delivery_result = Late", number=1), verdict("state = North"), verdict(""),
         verdict("delivery_result = Late", "ruled_out"))]))
     problems = cause_problems(result, plan, results)
-    assert ["minor" in problems[0], "no result measures" in problems[1], "Look again" in problems[2]] == [True] * 3
+    assert ["moved like all the others" in problems[0], "no result measures" in problems[1], "Look again" in problems[2]] == [True] * 3
     settle_verdicts(result, plan, results)
-    assert [c.verdict for c in result.causes] == ["supported", "minor", "not_measured", "ruled_out"]
+    assert [c.verdict for c in result.causes] == ["supported", "ruled_out", "not_measured", "ruled_out"]
     assert result.causes[0].explains_pct == 100
 
 
@@ -328,10 +338,11 @@ def test_the_tables_of_a_scan_follow_the_numbers_cited(shop):
 
 def test_the_chart_of_a_scan_draws_only_groups_that_explain_something():
     result = ToolResult(tool="find_causes", args={"metric": "score"}, columns=["factor", "group", "explained_pct"], rows=[
-        {"factor": "delivery", "group": "Late", "explained_pct": 78.1},
-        {"factor": "state", "group": "RJ", "explained_pct": 22.6},
-        {"factor": "unusual_days", "group": "2017-11-24, 2017-11-25, 2017-11-26", "explained_pct": 32.2},
-        {"factor": "state", "group": "SP", "explained_pct": 0.0}])
+        {"factor": "delivery", "group": "Late", "explained_pct": 78.1, "beyond_size_pct": 66.0},
+        {"factor": "state", "group": "RJ", "explained_pct": 22.6, "beyond_size_pct": 8.6},
+        {"factor": "unusual_days", "group": "2017-11-24, 2017-11-25, 2017-11-26", "explained_pct": 32.2, "beyond_size_pct": 5.2},
+        {"factor": "state", "group": "SP", "explained_pct": 0.0, "beyond_size_pct": 0.0},
+        {"factor": "seller", "group": "SP", "explained_pct": 44.2, "beyond_size_pct": 0.0}])   # big, and moved like the rest
     spec = default_spec(1, "t1", result)
     assert [r["group"][:4] for r in chart_rows(spec, result)] == ["Late", "2017", "RJ"]
     assert list(build_figure(spec, result).data[0].x) == ["Late", "24 Nov 2017 + 2 days", "RJ"]
@@ -364,9 +375,116 @@ def test_a_tiny_group_never_leads_because_its_own_average_jumped(shop):
     assert "South moved it most" in table.driver
 
 
-def test_a_split_that_cannot_work_never_sounds_like_a_missing_approval(shop):
-    result = run_tool("breakdown_by", {"metric": "avg_score", "dimension": "payments.method", **OCT_NOV},
-                      shop[1].dated_by(BY_ORDER_DATE), shop[0])
-    assert "can match several rows" in result.error and "never advise approving" in result.error
-    scan = run(shop, "find_causes", **SCORE)
-    assert "several rows of payments" in scan.summary["not_scanned"]["payments.method"]
+def test_a_split_on_the_many_side_counts_each_row_once(shop, tmp_path):
+    """One order, two payments: the review goes to the method they share, or to "(several)", never to both."""
+    path = tmp_path / "several.duckdb"
+    shutil.copy(shop[0], path)
+    with duckdb.connect(str(path)) as con:
+        con.execute("INSERT INTO payments SELECT order_id, 'voucher', 5 FROM reviews WHERE CAST(SUBSTR(order_id, 2) AS INT) % 4 = 0")
+    context = shop[1].dated_by(BY_ORDER_DATE)
+    cleaning.rebuild([], path, derived=context.derived)
+    split = run_tool("breakdown_by", {"metric": "avg_score", "dimension": "payments.method", **OCT_NOV}, context, path)
+    total = run_tool("compare_periods", SCORE, context, path)
+    assert {x["segment"] for x in split.rows} == {"card", "(several)"}
+    assert sum(x["rows_a"] for x in split.rows) == total.rows[0]["row_count"]
+    assert sum(x["effect_on_total"] for x in split.rows) == pytest.approx(total.summary["change"], abs=0.001)
+
+
+def test_a_far_split_works_inside_one_state(shop, tmp_path):
+    """A filter and a split that take different ways from the review: customers one way, items and products the other."""
+    path = tmp_path / "products.duckdb"
+    shutil.copy(shop[0], path)
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE items AS SELECT order_id, 'P' || (CAST(SUBSTR(order_id, 2) AS INT) % 3) AS product_id FROM reviews")
+        con.execute("CREATE TABLE products AS SELECT DISTINCT product_id, 'kind ' || product_id AS kind FROM items")
+    column = lambda t, c, r: {"table": t, "column": c, "role": r, "description": c}
+    link = lambda a, c, b: {"from_table": a, "from_column": c, "to_table": b, "to_column": c}
+    more = {"tables": [{"table": t, "grain": "one row", "description": t, "time_column": None} for t in ("items", "products")],
+            "columns": [column("items", "order_id", "id"), column("items", "product_id", "id"), column("products", "product_id", "id"),
+                        column("products", "kind", "dimension")],
+            "relationships": [link("items", "order_id", "orders"), link("items", "product_id", "products")]}
+    context = DatasetContext.model_validate(CONTEXT | {k: CONTEXT[k] + v for k, v in more.items()}).dated_by(BY_ORDER_DATE)
+    cleaning.rebuild([], path, derived=context.derived)
+    scan = run_tool("find_causes", {**SCORE, "filters": {"state": "North"}}, context, path)
+    assert scan.error == "" and "kind" in scan.summary["best_group_per_split"]
+
+
+# --- Claude's own queries -------------------------------------------------------------------------------------------
+
+def test_a_custom_query_reads_the_cleaned_data(shop):
+    late = run(shop, "run_sql", title="Late orders", sql="SELECT COUNT(*) AS late_orders FROM orders WHERE orders.delivery_result = 'Late'")
+    assert late.rows[0]["late_orders"] > 0 and "clean_orders" in late.sql[0]      # a helper column only the clean table has
+    tables = ["orders", "clean_orders"]
+    assert on_clean_tables("SELECT o.id FROM orders o", tables) == "SELECT o.id FROM clean_orders AS o"
+    named = on_clean_tables("WITH orders AS (SELECT * FROM orders) SELECT * FROM orders", tables)
+    assert named == "WITH orders AS (SELECT * FROM clean_orders AS orders) SELECT * FROM orders"
+    assert on_clean_tables("SELECT 1 FROM orders", ["orders"]) == "SELECT 1 FROM orders"
+
+
+def test_a_join_that_repeats_rows_goes_back(shop, tmp_path):
+    path = tmp_path / "twice.duckdb"
+    shutil.copy(shop[0], path)
+    with duckdb.connect(str(path)) as con:
+        con.execute("INSERT INTO payments SELECT order_id, 'voucher', 5 FROM payments")
+    cleaning.rebuild([], path, derived=shop[1].derived)
+    ask = lambda sql: run_tool("run_sql", {"sql": sql, "title": "By method"}, shop[1], path)
+    join = "FROM orders o JOIN payments p ON p.order_id = o.order_id"
+    wrong = ask(f"SELECT p.method, COUNT(*) AS late_orders {join} GROUP BY 1")
+    assert "counts the same order more than once" in wrong.error and wrong.free_retry
+    assert "more than once" in ask(f"SELECT AVG(r.score) AS score {join} JOIN reviews r ON r.order_id = o.order_id").error
+    for fine in (f"SELECT COUNT(DISTINCT o.order_id) AS orders {join}", f"SELECT COUNT(*) AS payments, SUM(p.amount) AS paid {join}",
+                 f"SELECT AVG(CASE WHEN o.delivery_result = 'Late' THEN 1 ELSE 0 END) AS late_share {join}",
+                 "WITH one AS (SELECT order_id, MIN(method) AS method FROM payments GROUP BY 1) SELECT one.method, COUNT(*) AS orders "
+                 "FROM orders o JOIN one ON one.order_id = o.order_id GROUP BY 1",
+                 "SELECT c.state, COUNT(*) AS orders FROM orders o JOIN customers c ON c.customer_id = o.customer_id GROUP BY 1"):
+        assert ask(fine).error == "", fine
+
+
+# --- Claims without a number ----------------------------------------------------------------------------------------
+
+def test_fell_most_is_looked_up(shop):
+    rows = [{"segment": s, "value_a": 4.1, "value_b": 4.1 + c, "change": c, "pct_change": 0, "effect_on_total": e, "rows_a": n, "rows_b": n}
+            for s, c, e, n in (("RJ", -0.51, -0.071, 1000), ("ES", -0.56, -0.013, 170), ("PI", -1.06, -0.005, 23))]
+    split = {"t1": ToolResult(tool="breakdown_by", args={"metric": "avg_score", "dimension": "customers.state"}, columns=list(rows[0]),
+                              rows=rows, row_count=3)}
+    look = lambda text: ranking_problem(text, split, shop[1])
+    assert "ES fell most (-0.56)" in look("Rio de Janeiro's own score fell most.")      # not PI: 23 reviews say little
+    assert look("Rio de Janeiro had the largest score drop.")
+    for fine in ("Rio de Janeiro pulled the overall score down the most.", "ES fell most.", "The score fell most in the last week.",
+                 "Late delivery results fell most."):
+        assert look(fine) == "", fine
+    result = AnalysisResult.model_validate(answer(findings=[finding([(-0.51, "t1")], "Rio fell most.").model_dump()]))
+    assert [i.kind for i in fit_issues(result, split, shop[1])] == ["wrong_ranking"]
+    draft = ReportDraft(title="Scores fell", key_takeaways=["Rio's own score fell most."], executive_summary="Scores fell.", recommendations=[])
+    assert any("ES fell most" in p for p in check_draft(draft, [], look))
+    assert not any("ES fell most" in p for p in check_draft(draft, []))
+
+
+def test_a_chart_title_that_ranks_wrongly_gets_the_plain_title(shop, monkeypatch):
+    split = run(shop, "breakdown_by", **SCORE, dimension="customers.state")
+    worst = min(split.rows, key=lambda x: x["change"])["segment"]
+    other = next(x["segment"] for x in split.rows if x["segment"] != worst)
+    split.rows = [{**x, "change": x["change"] - (0.5 if x["segment"] == worst else 0)} for x in split.rows]
+    spec = lambda who: ChartSpec(finding=1, chart_type="bar", source="t1", x="segment", y=["change"], title=f"{who} fell most")
+    monkeypatch.setattr(orchestrator, "analysis_context", lambda state: shop[1])
+    for name in ("kpi_cards", "analysed_periods", "asked_metric"):
+        monkeypatch.setattr(orchestrator, name, lambda *a, **k: None)
+    for who, kept in ((worst, True), (other, False)):
+        monkeypatch.setattr(orchestrator.viz_agent, "propose_charts", lambda *a, **k: {1: spec(who)})
+        analysis = SimpleNamespace(result=object(), results_by_id={"t1": split}, plan=SimpleNamespace(question_type="diagnostic"))
+        state = SimpleNamespace(analysis=analysis, charts={}, logger=None, db_path=shop[0])
+        orchestrator.propose_charts(state, None)
+        assert (state.charts[1].title == f"{who} fell most") is kept
+
+
+def test_not_in_the_data_is_looked_up():
+    context = DatasetContext.model_validate(CONTEXT)
+    assert "orders.delivery_result" in missing_problem("Delivery results by courier are not in the data.", context)
+    for fine in ("The data has no carrier information.", "Why the delivery result got worse is not in the data.", "Late orders rose."):
+        assert missing_problem(fine, context) == "", fine
+
+
+def test_the_same_measure_always_gets_the_same_verdict():
+    assert [fair_verdict("not_measured", s) for s in (4, 18, 40)] == ["ruled_out", "minor", "supported"]
+    assert {fair_verdict(v, 18) for v in ("supported", "minor", "ruled_out", "not_measured")} == {"minor"}
+    assert fair_verdict("supported", 44, by_size=True) == "ruled_out"       # 68% of the rows, 44% of the change

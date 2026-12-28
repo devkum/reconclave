@@ -126,7 +126,7 @@
     <tr><th>Possible cause</th><th>Verdict</th><th class="num">Explains</th><th>Why</th></tr>
     {% for c in causes %}<tr><td>{{ c.cause }}</td><td>{{ c.verdict }}</td><td class="num">{{ c.explains }}</td><td>{{ c.reason }}</td></tr>{% endfor %}
   </table>
-  {% if causes | selectattr("explains") | list %}<p class="note">Explains: how much of the change goes away without it. Causes overlap, so the parts don't add up to 100%.</p>{% endif %}
+  {% if causes | selectattr("explains") | list %}<p class="note">Explains: how much of the change goes away without it. Causes overlap, so the parts don't add up to 100%. "Its size": a big group that moved like all the others.</p>{% endif %}
   {% endif %}
 
   {% if recommendations %}

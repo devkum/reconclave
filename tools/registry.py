@@ -29,7 +29,7 @@ import config
 from core import database
 from schemas.context import DatasetContext
 from tools import cause_tools, generic, stats_tools
-from tools.base import HeaderError, ToolError, ToolResult, date_used
+from tools.base import HeaderError, QueryError, ToolError, ToolResult, date_used
 
 PERIOD_HELP = "'YYYY-MM' for a month, or 'YYYY-MM-DD..YYYY-MM-DD' for a date range (both days included)."
 
@@ -253,7 +253,8 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
     Tool("funnel", "Of the ids that did step 1, how many went on to each later step, in order. Product "
          "analytics: conversion.", FunnelArgs, stats_tools.funnel),
     Tool("run_sql", "Runs one read-only SELECT. Use it only when no other tool fits; it is checked by the SQL guard "
-         "and limited to 1,000 rows.", RunSqlArgs, generic.run_sql),
+         "and limited to 1,000 rows. Write the table names as in the business context: the query reads the cleaned "
+         "data, and helper columns such as delivery_result can be used like any other column.", RunSqlArgs, generic.run_sql),
 ]}
 
 
@@ -281,7 +282,7 @@ def run_tool(name: str, args: dict, context: DatasetContext, db_path: Path | Non
             problems = "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors())
             result = ToolResult(tool=name, args=args, error=f"Invalid arguments: {problems}")
         except ToolError as e:
-            result = ToolResult(tool=name, args=args, error=str(e), free_retry=isinstance(e, HeaderError))
+            result = ToolResult(tool=name, args=args, error=str(e), free_retry=isinstance(e, (HeaderError, QueryError)))
 
     if logger:
         logger.log(

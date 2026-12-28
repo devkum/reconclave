@@ -502,7 +502,7 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
   only repeats it. At most five causes, each with what the data would show if it were true and the columns its
   test needs. Code checks those columns, moves a cause without data to "Can't be tested" and drops tests that
   only count the same number by another date (core/causes.py). "Supported" needs a measured share of the change,
-  at least a quarter; a real but small effect is "Happened, but explains little".
+  at least a quarter. D64 has the full rule.
 - **Considered:** judging the wording of a cause with more instructions; asking for exactly five.
 - **Why:** something can have happened and still not be the reason. A quota invites filler.
 - **Limit:** the threshold is a judgement, and explained shares of different causes overlap.
@@ -532,6 +532,39 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Why:** Olist has repeated review ids with the same timestamp. The database kept either one, so two runs gave
   78.1% and 78.4% for the same question.
 - **Limit:** which of the tied rows is right is unknown. The rule only makes the choice repeatable.
+
+### D61. Claude's own queries read the cleaned data and count each thing once
+- **Chose:** code points a query at the cleaned tables, whatever name Claude writes, and refuses one whose join
+  repeats the rows it counts or averages (core/query_checks.py). The message says how to fix it, and the retry
+  doesn't use up a tool call.
+- **Considered:** telling Claude to do both in the instructions.
+- **Why:** a query on the raw tables ignores the approved cleaning. A join from orders to items counted 970 late
+  orders where there were 861.
+
+### D62. A split on the many side puts each row in one group
+- **Chose:** a review of an order with sellers in two states goes to the group "(several)". With one state, it
+  goes to that state. Every row is counted once, so the groups add up to the total.
+- **Considered:** refusing such splits; counting the review under each seller.
+- **Why:** refused, seller state and product category could only be judged by guesswork or by queries that count twice.
+- **Limit:** a split where most rows have several values says little, so the cause scan leaves it out.
+
+### D63. Some claims without a number are checked too
+- **Chose:** code looks up two kinds of sentence (core/claims.py): that a group "fell most", and that something
+  is "not in the data". The first is compared with each group's own change, for groups with at least 30 rows. A
+  wrong one goes back once; if it stays, the finding is flagged and can't be "Established", and a chart falls back
+  to a plain title.
+- **Why:** Rio de Janeiro pulled Olist's score down most because it is large, but other states fell further.
+  Every number in that sentence was right.
+- **Limit:** it knows common phrasings only. A claim worded in another way passes.
+
+### D64. One rule turns a measured share into a verdict
+- **Chose:** under 10% of the change is "Ruled out", 10 to 25% "Happened, but explains little". From 25% it can be
+  "Supported", and from 50% it must be. A group that explains no more than its own size is ruled out, whatever its
+  share. When Claude names no group, code uses the strongest group of the split the cause is about.
+- **Why:** the same measurement was called ruled out, explains little and not measured in three runs. São Paulo's
+  sellers "explain" 44% of the drop only because they hold most of the orders; their scores fell like everyone's.
+  Charts and tables of the scan leave such groups out too.
+- **Limit:** the lines are a judgement. Between 25% and 50%, runs can still differ.
 
 
 ## Cost controls

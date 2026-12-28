@@ -10,6 +10,7 @@ be wrong, when two correct numbers don't belong together. This file checks for t
   one date          a change by order date can't be explained with groups by review date
   what is left      if the strongest group explains only a third of a change, no finding may present
                     the reason as established
+  what it claims    "fell most" and "not in the data" are looked up (core/claims.py)
   causes            every possible cause in the approved plan gets a verdict, and "supported" needs a
                     result that measures how much it explains (core/causes.py)
 
@@ -25,7 +26,8 @@ import sqlglot
 from sqlglot import exp
 
 import config
-from core.causes import measured_share, verdict_problem
+from core.claims import missing_problem, ranking_problem
+from core.causes import measured_share, only_its_size, verdict_problem
 from core.provenance import is_plain_number, show
 from schemas.analysis import AnalysisPlan, AnalysisResult, Finding, ProvenanceIssue
 from schemas.context import DatasetContext
@@ -154,13 +156,25 @@ def unexplained_problem(finding: Finding, results: dict[str, ToolResult]) -> str
 def fit_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext) -> list[ProvenanceIssue]:
     """Findings whose pieces don't fit together. The last check only matters for what claims to be established."""
     issues = []
+    wrong = ranking_problem(result.answer, results, context)
+    if wrong:
+        issues.append(ProvenanceIssue(finding=0, value="", evidence="", kind="wrong_ranking", severity="warning", problem=wrong))
     for n, f in enumerate(result.findings, start=1):
-        checks = [("parts_mismatch", part_problem(f, results, context)), ("mixed_dates", date_problem(f, results, context))]
+        checks = [("parts_mismatch", part_problem(f, results, context)), ("mixed_dates", date_problem(f, results, context)),
+                  ("wrong_ranking", ranking_problem(f"{f.headline} {f.detail}", results, context))]
         if f.confidence == "established":
             checks.append(("unexplained", unexplained_problem(f, results)))
         issues += [ProvenanceIssue(finding=n, value="", evidence="", kind=kind, severity="warning", problem=problem)
                    for kind, problem in checks if problem]
     return issues
+
+
+def gap_issues(result: AnalysisResult, context: DatasetContext) -> list[ProvenanceIssue]:
+    """Sentences that say something is not in the data when it is."""
+    texts = [(n, f"{f.headline} {f.detail}") for n, f in enumerate(result.findings, start=1)]
+    texts += [(0, t) for t in [result.answer, *result.caveats, *result.not_established]]
+    return [ProvenanceIssue(finding=n, value="", evidence="", problem=f"Writing: {p}", severity="warning")
+            for n, t in texts if (p := missing_problem(t, context))]
 
 
 def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str, ToolResult]) -> list[str]:
@@ -176,7 +190,8 @@ def cause_problems(result: AnalysisResult, plan: AnalysisPlan, results: dict[str
         elif v.verdict != "cant_tell" and not any(e in results and not results[e].error for e in v.evidence):
             problems.append(f"Possible cause {n} is '{v.verdict}' without a tool result that shows it: {cause.cause}")
     for v in result.causes:   # the ones Claude found along the way too
-        problem = verdict_problem(v, measured_share(v, plan, results))
+        share = measured_share(v, plan, results)
+        problem = verdict_problem(v, share, only_its_size(v, plan, results, share))
         if problem:
             problems.append(f"The cause '{v.cause}' {problem}")
     return problems

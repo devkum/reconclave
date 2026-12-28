@@ -178,6 +178,7 @@ class CauseVerdict(BaseModel):
     reason: str = Field(description="Why, in one short sentence of at most 20 words, without numbers.")
     evidence: list[str] = Field(default_factory=list, description="The ids of the tool results that show it, e.g. ['t3'].")
     explains_pct: float | None = Field(default=None, description="Leave this empty: code looks it up.")
+    only_its_size: bool = Field(default=False, description="Leave this out: code works it out.")
 
 
 class AnalysisResult(BaseModel):
@@ -213,4 +214,6 @@ class ProvenanceIssue(BaseModel):
     severity: Literal["error", "warning"] = "error"
     # double_count: the same account is counted more than once. unconfirmed_total: code could not rule that out.
     # parts_mismatch, mixed_dates, unexplained: the pieces of a finding don't fit together (core/consistency.py).
-    kind: Literal["trace", "double_count", "unconfirmed_total", "parts_mismatch", "mixed_dates", "unexplained"] = "trace"
+    # wrong_ranking: it says a group moved most, and another moved more (core/claims.py).
+    kind: Literal["trace", "double_count", "unconfirmed_total", "parts_mismatch", "mixed_dates", "unexplained",
+                  "wrong_ranking"] = "trace"

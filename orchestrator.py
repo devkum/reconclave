@@ -44,10 +44,12 @@ from agents.report_agent import ReportNumber
 from agents.quality_agent import explain_issues
 from agents.semantic_agent import propose_context
 from agents.transform_agent import propose_cleaning
+from core.claims import ranking_problem
 from core import cleaning, database, dq_checks, ingestion
 from core.logger import RunLogger
 from core.unique_counts import limit_confidence
 from core.semantic_checks import check_context
+from dashboard.charts import default_spec
 from dashboard.kpis import KPI, kpi_cards
 from schemas.analysis import AnalysisPlan
 from schemas.context import ContextCheck, DatasetContext, TableProfile
@@ -432,6 +434,17 @@ def propose_charts(state: RunState, llm) -> None:
     if run is not None and run.result is not None:
         state.charts = viz_agent.propose_charts(run.result, run.results_by_id, llm, state.logger,
                                                 question_type=run.plan.question_type)
+        wrong = claim_check(state)
+        for n, spec in state.charts.items():
+            if wrong(spec.title):   # the title claims more than the results say: code's own title is always safe
+                plain = default_spec(n, spec.source, run.results_by_id[spec.source], run.plan.question_type)
+                state.charts[n] = spec.model_copy(update={"title": plain.title if plain else ""})
+
+
+def claim_check(state: RunState):
+    """A check of one text against this analysis's results (core/claims.py): text -> problem or ''."""
+    context, results = analysis_context(state), state.analysis.results_by_id
+    return lambda text: ranking_problem(text, results, context)
 
 
 def draft_report(state: RunState, llm, keep: list[int] | None = None, feedback: str = "") -> None:
@@ -442,7 +455,8 @@ def draft_report(state: RunState, llm, keep: list[int] | None = None, feedback: 
     state.report_keep = keep if keep is not None else list(range(1, len(run.result.findings) + 1))
     state.report_numbers = report_agent.number_catalogue(run.result, run.provenance, state.report_keep, state.kpis)
     state.report_draft, state.report_problems = report_agent.draft_report(
-        run.question, run.result, state.report_keep, state.report_numbers, llm, feedback, state.logger)
+        run.question, run.result, state.report_keep, state.report_numbers, llm, feedback, state.logger,
+        claims=claim_check(state))
     state.report_path = None
 
 
@@ -457,7 +471,7 @@ def approve_report(state: RunState, proposed: ReportDraft, approved: ReportDraft
     if not keep:
         raise ValueError("Keep at least one finding in the report.")
     run = state.analysis
-    problems = report_agent.check_draft(approved, state.report_numbers)
+    problems = report_agent.check_draft(approved, state.report_numbers, claim_check(state))
     chosen = {n: c for n, c in charts.items() if c is not None and n in keep}
     state.logger.log(
         "checkpoint_approved", checkpoint="report", auto_approved=auto,
