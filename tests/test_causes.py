@@ -469,11 +469,17 @@ def test_fell_most_is_looked_up(shop):
     look = lambda text: ranking_problem(text, split, shop[1])
     assert "ES fell most (-0.56)" in look("Rio de Janeiro's own score fell most.")      # not PI: 23 reviews say little
     assert look("Rio de Janeiro had the largest score drop.")
+    assert look("Rio de Janeiro fell most, from 4.11 to 3.6, mainly through delivery delays.")   # the reason, not the subject
+    assert look("Rio de Janeiro fell most because of delivery delays.")
+    assert not look("Among delivery results, late orders fell most.") and not look("The biggest drop was in late delivery results.")
     for fine in ("Rio de Janeiro pulled the overall score down the most.", "ES fell most.", "The score fell most in the last week.",
                  "Late delivery results fell most."):
         assert look(fine) == "", fine
     result = AnalysisResult.model_validate(answer(findings=[finding([(-0.51, "t1")], "Rio fell most.").model_dump()]))
     assert [i.kind for i in fit_issues(result, split, shop[1])] == ["wrong_ranking"]
+    for number, flagged in ((0, True), (1, False)):      # a cause Claude added is a claim, a planned one is a guess
+        cause_named = answer(causes=[CauseVerdict(number=number, cause="Rio's scores fell most", verdict="minor", reason="r").model_dump()])
+        assert bool(fit_issues(AnalysisResult.model_validate(cause_named), split, shop[1])) is flagged
     draft = ReportDraft(title="Scores fell", key_takeaways=["Rio's own score fell most."], executive_summary="Scores fell.", recommendations=[])
     assert any("ES fell most" in p for p in check_draft(draft, [], look))
     assert not any("ES fell most" in p for p in check_draft(draft, []))
