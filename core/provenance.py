@@ -83,15 +83,26 @@ _MONTH = (r"(?:January|February|March|April|May|June|July|August|September|Octob
           r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b\.?")
 CALENDAR_DAY = re.compile(
     rf"\b{_DAY}\s+{_MONTH}\s+\d{{4}}\b|\b{_MONTH}\s+{_DAY},?\s+\d{{4}}\b"
-    rf"|\b(?:on|from|until|since|before|after)\s+(?:the\s+)?{_DAY}\s+{_MONTH}", re.IGNORECASE)
+    rf"|\b(?:on|from|until|since|before|after)\s+(?:the\s+)?{_DAY}\s+{_MONTH}"
+    rf"|\b{_DAY}\s+{_MONTH}(?=\s*(?:[,.;:)]|$))", re.IGNORECASE)
+# Days in a row: "24 to 26 November", "24, 25 and 26 Nov", "November 24-26". Not "rose from 4 to 12 November orders".
+_DAYS = rf"{_DAY}(?:\s*(?:,|to|and|until|through|-|\u2013)\s*{_DAY})+"
+DAY_RANGE = re.compile(
+    rf"(?P<moved>\b(?:rose|rise|rises|grew|grow|fell|fall|dropped|drop|went|up|down|increased|decreased|jumped|climbed|moved)"
+    rf"\s+from\s+)?(?<![\w.,-])(?:{_DAYS}\s+{_MONTH}|{_MONTH}\s+{_DAYS}(?![\w%]|[.,]\d))", re.IGNORECASE)
+
+
+def _without_days(match: re.Match) -> str:
+    days = [int(d) for d in re.findall(r"\d+", match.group(0))]
+    return match.group(0) if match["moved"] or days != sorted(set(days)) else " "   # days of one month only go up
 
 
 def text_numbers(text: str) -> list[tuple[str, float, float]]:
     """
     Numbers written in a sentence, as (as_written, value, rounding_allowance).
-    Dates (1 Nov 2026), periods (2026-11) and years (2026) are skipped: they are not measurements.
+    Dates (1 Nov 2026, 24 to 26 November), periods (2026-11) and years (2026) are skipped: they are not measurements.
     """
-    text = CALENDAR_DAY.sub(" ", PERIOD.sub(" ", text))
+    text = CALENDAR_DAY.sub(" ", DAY_RANGE.sub(_without_days, PERIOD.sub(" ", text)))
     found = []
     for match in NUMBER_IN_TEXT.finditer(text):
         written = match.group(0).strip()

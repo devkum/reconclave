@@ -166,6 +166,13 @@ def test_breakdown_with_volume_and_value(tiny_db, tiny_context):
         assert row["volume_effect"] + row["value_effect"] == pytest.approx(row["change"])
 
 
+def test_a_count_is_left_out_for_an_average(tiny_db, tiny_context):
+    average = next(m.name for m in tiny_context.metrics if not m.additive)
+    r = run("breakdown_by", tiny_context, tiny_db, metric=average, dimension="city", period_a="2026-10", period_b="2026-11",
+            count_metric="order_count")
+    assert r.rows and "volume_effect" not in r.columns and "count_metric was left out" in r.note
+
+
 def test_decompose_finds_its_count_metric_and_gives_points(tiny_db, tiny_context):
     r = run("decompose_metric", tiny_context, tiny_db, total_metric="revenue", period_a="2026-10", period_b="2026-11")
     assert r.args["count_metric"] == "order_count"

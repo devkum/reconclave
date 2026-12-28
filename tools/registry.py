@@ -73,7 +73,7 @@ class CompareArgs(BaseModel):
 class BreakdownArgs(CompareArgs):
     dimension: str = Field(description="Dimension to split by, as 'column' or 'table.column'.")
     count_metric: str | None = Field(default=None, description=(
-        "Optional additive count (e.g. order_count). When given, each segment's change is also split into a "
+        "Only for a total such as revenue, never for an average or a rate. An additive count (e.g. order_count): when given, each segment's change is also split into a "
         "volume effect (more or fewer transactions) and a value effect (bigger or smaller ones)."))
 
 
@@ -201,7 +201,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
          "effect on the total, as a % of the starting total (contribution_pts; these add up to the total % change); "
          "each falling segment gets its share of all losses (share_of_losses_pct, adds to 100%) and each growing "
          "segment its share of all gains; the summary gives the total, gross losses and gains, how much the gains "
-         "made back, and the % change without the biggest mover. Add count_metric to split each "
+         "made back, and the % change without the biggest mover. For a total, add count_metric to split each "
          "segment's change into volume and value. Use it to find which segments drove a change.",
          BreakdownArgs, generic.breakdown_by),
     Tool("decompose_metric", "Splits the change in a total into a count effect and an average effect "
