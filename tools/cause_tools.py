@@ -218,15 +218,24 @@ def other_dates(con, context, m, start: date, end: date) -> list[dict]:
             days = [run[0] + timedelta(days=n) for n in range((run[1] - run[0]).days + 1)]
             typical = sum(median([x for d, x in daily.items() if d.weekday() == day.weekday() and d != day]) for day in days)
             found.append({"date_column": f"{c.table}.{c.column}", "from": days[0].isoformat(), "to": days[-1].isoformat(),
-                          "rows": sum(daily[d] for d in days), "typical": round(typical)})
+                          "rows": sum(daily[d] for d in days), "typical": round(typical),
+                          "rows_in_next_7_days": sum(daily.get(days[-1] + timedelta(days=n), 0) for n in range(1, 8))})
     return sorted(found, key=lambda r: abs(r["rows"] - r["typical"]), reverse=True)[:MAX_STRETCHES]
+
+
+STAGES = ("Finished before", "Under way", "Started later")
 
 
 def under_way(con, context, m, event: dict, period_a: str, period_b: str, a, b, filters) -> dict:
     """
-    How much of a count had started before the event and finished in or after it, in the later period: 398 of the 443 late
-    orders were placed before the strike and delivered after it began. The earlier period is cut at the same day, because
-    whatever takes long always straddles a date; only a clear difference between the two says something.
+    The fair test of an event: split each period's rows by where they stood when it began. Finished before it, under way
+    at that moment, or started later. An event holds up what is under way, and what it holds up finishes late, often long
+    after the period: a count of what finished during the event misses exactly those rows.
+
+    The earlier period is cut at the same day, because whatever takes long always straddles a date; only a clear
+    difference between the two says something. For a part of a count (late orders), each stage also gets its share of all
+    rows (late orders among all orders on the way), and explained_pct says how much of the change comes from a higher
+    share among what was under way.
     """
     where, column = event["date_column"].split(".", 1)
     if where != m.table or not adds_up(m) or table_date(context, m.table)[0] != m.table:
@@ -235,14 +244,34 @@ def under_way(con, context, m, event: dict, period_a: str, period_b: str, a, b, 
     began = date.fromisoformat(event["from"])
     if not start_b < began < end_b:
         return {}
-    t, out = time_column(context, m), {}
-    base, _ = metric_base_sql(con, context, m, filters=filters)
-    for side, start, end, total in (("a", start_a, end_a, a), ("b", start_b, end_b, b)):
-        cut = min(start + (began - start_b), end)
-        _, rows, _ = run_query(con, f"{base} SELECT {m.expression} AS value FROM base WHERE {period_filter(m, t, start, end, filters)} "
-                                    f"AND CAST({q(t)} AS DATE) < DATE '{cut}' AND TRY_CAST({q(column)} AS DATE) >= DATE '{cut}'")
-        value = (rows[0]["value"] if rows else None) or 0
-        out |= {f"started_before_ended_after_{side}": value, f"share_of_period_{side}_pct": round(100 * value / total, 1) if total else None}
+    t = time_column(context, m)
+
+    def by_stage(fs) -> list[dict]:
+        base, _ = metric_base_sql(con, context, m, filters=fs)
+        sides = []
+        for start, end in ((start_a, end_a), (start_b, end_b)):
+            cut = min(start + (began - start_b), end)
+            _, rows, _ = run_query(con, (
+                f"{base} SELECT CASE WHEN CAST({q(t)} AS DATE) >= DATE '{cut}' THEN '{STAGES[2]}' "
+                f"WHEN TRY_CAST({q(column)} AS DATE) < DATE '{cut}' THEN '{STAGES[0]}' "
+                f"WHEN TRY_CAST({q(column)} AS DATE) >= DATE '{cut}' THEN '{STAGES[1]}' END AS stage, {m.expression} AS value "
+                f"FROM base WHERE {period_filter(m, t, start, end, fs)} GROUP BY 1"))
+            sides.append({r["stage"]: r["value"] or 0 for r in rows})
+        return sides
+
+    part_a, part_b = by_stage(filters)
+    stages = [{"stage": s, "value_a": part_a.get(s, 0), "value_b": part_b.get(s, 0)} for s in STAGES]
+    out = {"cut_at": [min(start_a + (began - start_b), end_a).isoformat(), began.isoformat()], "stages": stages}
+    if filters and m.additive:
+        all_a, all_b = by_stage([])
+        share = lambda part, whole: round(100 * part / whole, 1) if whole else None
+        for r in stages:
+            r |= {"all_a": all_a.get(r["stage"], 0), "all_b": all_b.get(r["stage"], 0)}
+            r |= {"share_a_pct": share(r["value_a"], r["all_a"]), "share_b_pct": share(r["value_b"], r["all_b"])}
+        hit = stages[1]
+        if hit["all_a"] and hit["all_b"] and b != a:
+            extra = hit["value_b"] - hit["value_a"] / hit["all_a"] * hit["all_b"]
+            out["explained_pct"] = round(max(0.0, min(100.0, 100 * extra / (b - a))), 1)
     return out
 
 
@@ -382,5 +411,6 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
         tool="find_causes", args=args, summary=summary, columns=list(rows[0]) if rows else [], rows=rows[:SHOWN_GROUPS],
         row_count=min(len(rows), SHOWN_GROUPS), sql=sql, tables_used=tables,
         note=verdict + " Explained parts overlap, so never add them up. An unusual day is not a cause by itself."
-             + (" unusual_on_other_dates shows when something else happened to these records: follow it up, it may be the cause."
-                if events else ""))
+             + (" unusual_on_other_dates shows when something else happened to these records: follow it up, it may be the cause. "
+                "Its stages are the test of such an event: compare what was under way with the same cut a period earlier. No "
+                "records are missing when rows_in_next_7_days is back to normal." if events else ""))

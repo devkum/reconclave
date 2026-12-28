@@ -134,6 +134,11 @@ def title_with_filter(title: str, result: ToolResult) -> str:
     """'Order count per day' about late orders only -> 'Order count per day (delivery result: Late)'."""
     values = [str(v) for f in (result.args.get("filters") or {}).values() for v in (f if isinstance(f, (list, tuple)) else [f])]
     # Case counts: "late November" does not say that the chart shows only orders that were "Late".
+    about = {w[:5].lower() for c in result.args.get("filters") or {} for w in words(str(c).split(".")[-1]).split()} | {
+        w[:5].lower() for w in words(str(result.args.get("metric", ""))).split()}
+    named = lambda v: any(w[:5].lower() in about for w in re.findall(rf"\b{re.escape(v)}\s+(\w+)", title, re.IGNORECASE))
+    if values and all(named(value_text(v)) for v in values):
+        return title   # "late orders" says it already, whatever the case
     if not values or all(re.search(rf"\b{re.escape(w)}\b", title) for w in map(value_text, values)):
         return title
     return f"{title} ({filter_words(result.summary.get('filter') or ', '.join(values))})"

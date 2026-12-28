@@ -1566,7 +1566,7 @@ def stage_findings() -> None:
             st.markdown(tables_html([SummaryTable(
                 title="", header=["Possible cause", "Verdict", "Explains", "Why", "From tool call"], rows=rows,
                 numeric=[False, False, True, False, False],
-                note="Explains: how much of the change goes away without the group in brackets. Causes overlap, so the parts don't add up "
+                note="Explains: how much of the change goes away without the group in brackets, or without its higher share for what was under way. Causes overlap, so the parts don't add up "
                      "to 100%. By its size: a big group that moved like all the others." if any(r[2] for r in rows) else "")]), unsafe_allow_html=True)
         general = [i for i in run.provenance if i.finding == 0]   # about the answer or the data notes
         if general:

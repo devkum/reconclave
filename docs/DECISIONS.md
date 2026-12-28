@@ -581,6 +581,17 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
 - **Limit:** a quiet stretch shows that something happened, not what. Whatever takes long always straddles a date, so
   the earlier period is cut at the same day for comparison.
 
+### D68. Code tests an event, and its answer can't be left out
+- **Chose:** find_causes splits both periods' rows by where they stood when the event began (finished, under way, not
+  yet started) and compares the share that went wrong. When that accounts for at least half of the change, a cause that
+  needs the event's date can't be ruled out, and findings that never mention it go back once. If it is still missing,
+  code writes the data note.
+- **Considered:** describing the right test in the instructions only.
+- **Why:** with the instructions alone, a live run listed the strike first and still ruled it out: it counted the late
+  orders that arrived up to 31 May. Held-up parcels arrive after that, 406 of May's 443 late orders in June or later.
+  The split by stage is plain: 21.7% of the orders under way on 25 May came late, against 9.3% a month earlier, and the
+  other stages did not get worse. In November 2017 the same test explains 23% at most, so it doesn't fire on every sale.
+
 ### D66. A part of a count is shown next to its whole
 - **Chose:** with a filter, a count or total also gives its share of all rows, per group too. When most tool calls are
   about one part of a metric ("late orders"), that part and its share lead the number cards.

@@ -50,7 +50,7 @@ from agents.cause_agent import propose_causes
 from core import database
 from core.llm import BudgetExceeded, LLMError, load_prompt
 from core.causes import add_untestable, settle_verdicts
-from core.consistency import cause_problems, fit_issues, gap_issues, unexplained_note
+from core.consistency import cause_problems, fit_issues, gap_issues, missed_event, unexplained_note
 from core.provenance import check_findings
 from core.unique_counts import CAPPED, KINDS, limit_confidence, unique_count_issues
 from core.writing import finding_length_problems, finding_problems
@@ -572,9 +572,11 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
     too_long = length_issues(result)
     add_untestable(result, run.plan)
     causes = cause_problems(result, run.plan, run.results_by_id, context)
+    missed, missed_note = missed_event(result, run.plan, run.results_by_id)
+    unfinished = causes + [missed] * bool(missed)
     if (issues and fixes_left["numbers"] > 0) or (writing + too_long and fixes_left["writing"] > 0) or (
-            causes and fixes_left["causes"] > 0):
-        log("findings_rejected", reason="provenance" if issues else "causes" if causes else "writing", causes=causes,
+            unfinished and fixes_left["causes"] > 0):
+        log("findings_rejected", reason="provenance" if issues else "causes" if unfinished else "writing", causes=unfinished,
             issues=[i.model_dump() for i in issues + writing + too_long])
         content = ""
         if issues:
@@ -583,10 +585,10 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
         if writing or too_long:
             fixes_left["writing"] -= 1
             content += writing_feedback(writing + too_long)
-        if causes and fixes_left["causes"] > 0:
+        if unfinished and fixes_left["causes"] > 0:
             fixes_left["causes"] -= 1
             run.cap = max(run.cap, run.used + 2)   # room to run what is missing
-            content += ("The work on causes is not finished:\n" + "\n".join(f"- {c}" for c in causes) + "\nTest what is "
+            content += ("The work on causes is not finished:\n" + "\n".join(f"- {c}" for c in unfinished) + "\nTest what is "
                         "missing, then give every possible cause a verdict in `causes`.\n")
         run.draft = (result, issues + writing)
         return {"type": "tool_result", "tool_use_id": req.id, "is_error": True,
@@ -600,8 +602,9 @@ def handle_submit(req, run: AgentRun, fixes_left: dict[str, int], log, context: 
         causes = cause_problems(result, run.plan, run.results_by_id, context)
     result.unanswered += [c for c in causes if c not in result.unanswered]   # so Continue can finish them
     note = unexplained_note(run.results_by_id) if run.plan.question_type == "driver" else ""
-    if note and note not in result.caveats:
-        result.caveats.insert(0, note)
+    for text in (note, missed_note):
+        if text and text not in result.caveats:
+            result.caveats.insert(0, text)
     issues += writing
 
     run.result, run.provenance, run.draft = result, issues, None

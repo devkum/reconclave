@@ -379,6 +379,11 @@ def breakdown_by(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
             "others_contribution_pts": contribution_pts(rest_b - rest_a, total_a),
             "pct_change_without_top": pct_change(rest_a, rest_b),
         })
+        # São Paulo sellers' late orders rose 40% while all of them rose 45%: the largest effect, but only because it is big.
+        whole = summary["total_pct_change"] or 0
+        by_size = [r["segment"] for r in rows[:3] if r["pct_change"] and r["pct_change"] * whole > 0 and abs(r["pct_change"]) <= abs(whole)]
+        if by_size and len(rows) > 1:
+            summary["large_effect_only_by_size"] = by_size
         losers = [r for r in rows if r["change"] < 0]
         gainers = [r for r in rows if r["change"] > 0]
         summary.update({
@@ -414,6 +419,9 @@ def breakdown_by(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric
             "Segments are ranked by effect_on_total, what each did to the overall value; those effects do add up. "
             "'Fell the most' (its own change) and 'pulled the total down the most' (effect_on_total) are different claims."
             if "effect_on_total" in columns else "Which segment moved the total most is not known from this result."))
+    if summary.get("large_effect_only_by_size"):
+        notes.append(f"{', '.join(map(str, summary['large_effect_only_by_size']))} moved no more than the total did (in %), so it is not "
+                     "what stands out: never name it as the driver, and don't send anyone there to look for the cause.")
     if split_count:
         notes.append(f"count_metric was left out: '{metric}' is not a total. rows_a and rows_b give each segment's size.")
     if any(r["small_sample"] for r in rows):
