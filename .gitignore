@@ -13,6 +13,7 @@ __pycache__/
 # Generated files: anyone can rebuild them by running the scripts
 data/raw/
 data/raw_saas/
+evals/data/
 *.duckdb
 *.duckdb.wal
 runs/

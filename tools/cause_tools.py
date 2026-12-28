@@ -35,7 +35,7 @@ from tools.base import (
     SEVERAL, ToolError, ToolResult, filters_label, get_metric, linked, metric_base_sql, parse_filters, parse_period, 
     pct_change, period_filter, q, resolve_table, run_query, table_date, time_column,
 )
-from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, share_of_all
+from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, share_of_all, whole_metric
 
 MAX_GROUPS = 200        # a dimension with more values than this is an id in disguise
 MAX_SHARE = 0.80        # leaving out nearly everything says nothing about the group
@@ -45,6 +45,7 @@ PER_DIMENSION = 2       # groups tested exactly per dimension, and shown
 SHOWN_GROUPS = 10
 MAIN_CAUSE_PCT = 50     # below this, no single group explains most of the change
 SPIKE_RATIO = 1.8       # a day needs at least this many times its usual volume (or as little as 1 / this)
+RARE_BUT_MANY = 30      # rows on a day that count as plenty even when the usual level is close to zero
 MIN_DAYS = 21           # daily volume is only judged when there are enough days with data
 MIN_STRETCH = 3         # unusual days in a row before another date of the record is worth a mention
 MAX_STRETCHES = 3
@@ -145,7 +146,7 @@ def daily_rows(con, context, m, start: date, end: date, filters) -> tuple[dict[d
 
 
 def unusual_days(daily: dict[date, int]) -> list[dict]:
-    """Days far above or below the same weekday's typical volume, strongest first. A judgement on volume only."""
+    """Days far above or below the same weekday's typical volume, the most extra (or missing) rows first. A judgement on volume only."""
     if len(daily) < MIN_DAYS:
         return []
     by_weekday = defaultdict(list)
@@ -154,14 +155,15 @@ def unusual_days(daily: dict[date, int]) -> list[dict]:
     found = []
     for day, n in daily.items():
         others = [x for d, x in by_weekday[day.weekday()] if d != day]   # not itself: a huge day would hide in its own average
-        if len(others) < 3 or median(others) < 5:
+        # Rare events (2 cancellations on a usual Saturday) are too few to judge, unless the day itself has plenty (393).
+        if len(others) < 3 or (median(others) < 5 and n < RARE_BUT_MANY):
             continue
-        typical = median(others)
+        typical = max(median(others), 1)
         spread = median([abs(x - typical) for x in others]) / 0.6745
         ratio = n / typical
         if (ratio >= SPIKE_RATIO or ratio <= 1 / SPIKE_RATIO) and abs(n - typical) >= 3.5 * spread:
             found.append({"day": day.isoformat(), "rows": n, "typical": round(typical, 1), "times_typical": round(ratio, 2)})
-    return sorted(found, key=lambda r: max(r["times_typical"], 1 / max(r["times_typical"], 0.01)), reverse=True)
+    return sorted(found, key=lambda r: abs(r["rows"] - r["typical"]), reverse=True)
 
 
 def spike_group(con, context, m, days: list[dict], period_a, period_b, a, b, filters) -> tuple[dict | None, list[str]]:
@@ -246,7 +248,7 @@ def under_way(con, context, m, event: dict, period_a: str, period_b: str, a, b, 
         return {}
     t = time_column(context, m)
 
-    def by_stage(fs) -> list[dict]:
+    def by_stage(m, fs) -> list[dict]:
         base, _ = metric_base_sql(con, context, m, filters=fs)
         sides = []
         for start, end in ((start_a, end_a), (start_b, end_b)):
@@ -259,11 +261,11 @@ def under_way(con, context, m, event: dict, period_a: str, period_b: str, a, b, 
             sides.append({r["stage"]: r["value"] or 0 for r in rows})
         return sides
 
-    part_a, part_b = by_stage(filters)
+    part_a, part_b = by_stage(m, filters)
     stages = [{"stage": s, "value_a": part_a.get(s, 0), "value_b": part_b.get(s, 0)} for s in STAGES]
     out = {"cut_at": [min(start_a + (began - start_b), end_a).isoformat(), began.isoformat()], "stages": stages}
-    if filters and m.additive:
-        all_a, all_b = by_stage([])
+    if m.additive and (filters or m.name == context.question_metric):
+        all_a, all_b = by_stage(whole_metric(context, m), [])
         share = lambda part, whole: round(100 * part / whole, 1) if whole else None
         for r in stages:
             r |= {"all_a": all_a.get(r["stage"], 0), "all_b": all_b.get(r["stage"], 0)}
@@ -353,7 +355,8 @@ def change_facts(con, context: DatasetContext, metric: str, period_a: str, perio
     days = [d for d in unusual_days(daily) if any(s <= date.fromisoformat(d["day"]) < e for s, e in spans)][:3]
     return {"metric": metric, "table": m.table, "period_a": label_a, "period_b": label_b, "value_a": a, "value_b": b,
             "pct_change": pct_change(a, b), "usual_move_pct": usual_move(con, context, m, period_a, fs),
-            **({"filter": filters_label(fs), **share_of_all(con, context, m, period_a, period_b, a, b)} if fs else {}),
+            **({"filter": filters_label(fs)} if fs else {}),
+            **(share_of_all(con, context, m, period_a, period_b, a, b) if fs or metric == context.question_metric else {}),
             "unusual_days": days, "other_metrics": other_metrics(con, context, m, period_a, period_b, None),
             "other_dates": other_dates(con, context, m, min(s for s, _ in spans), max(e for _, e in spans))}
 
@@ -411,7 +414,7 @@ def find_causes(con: duckdb.DuckDBPyConnection, context: DatasetContext, metric:
         for event in events:
             event.update(under_way(con, context, m, event, period_a, period_b, a, b, fs))
         summary["unusual_on_other_dates"] = events
-    if fs and adds_up(m):
+    if adds_up(m) and (fs or metric == context.question_metric):
         summary.update(share_of_all(con, context, m, period_a, period_b, a, b))
     if unlinked:
         summary["not_scanned"] = unlinked

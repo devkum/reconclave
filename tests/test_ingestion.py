@@ -57,3 +57,13 @@ def test_writer_refuses_non_clean_names_and_unsafe_sql(db):
         database.write_clean_table("sales_data", "SELECT 1", db)
     with pytest.raises(ValueError, match="SQL guard"):
         database.write_clean_table("clean_x", "DELETE FROM sales_data", db)
+
+
+def test_a_rare_value_far_down_a_large_file_still_loads(tmp_path):
+    """A column that says only "No" for 25,000 rows was taken for yes/no, and the load stopped at "Steady"."""
+    rows = ["id,medicine"] + [f"{i},No" for i in range(25_000)] + ["25000,Steady"]
+    (tmp_path / "stays.csv").write_text("\n".join(rows) + "\n")
+    ingestion.load_csvs(tmp_path, tmp_path / "test.duckdb")
+    with database.get_reader(tmp_path / "test.duckdb") as con:
+        assert con.execute("SELECT medicine, COUNT(*) FROM stays GROUP BY 1 ORDER BY 2").fetchall() == [
+            ("Steady", 1), ("No", 25_000)]

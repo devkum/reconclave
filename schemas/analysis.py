@@ -44,7 +44,7 @@ QUESTION_TYPES = {
 Check = Literal["is_it_real", "calendar", "mix_vs_rate", "outliers", "expected_range", "unusual_points",
                 "distribution", "concentration", "correlation", "cohorts", "active_users", "funnel"]
 CHECKS = {
-    "is_it_real": "Is the change bigger than normal random variation? (check_change)",
+    "is_it_real": "Is the change, or the gap between groups, bigger than chance? (check_change, check_groups)",
     "calendar": "How much is just the calendar: 31 vs 30 days, weekdays? (calendar_check)",
     "mix_vs_rate": "Did an average move because the mix of groups shifted? (mix_vs_rate)",
     "outliers": "Does the answer hold without a few extreme values? (outlier_effect)",
@@ -96,7 +96,45 @@ class PlanTarget(BaseModel):
     period_b: str = Field(default="", description=PERIOD_HELP.format("later"))
 
 
-class AnalysisPlan(BaseModel):
+class WayToMeasure(BaseModel):
+    """One way to measure a word that is not a column, such as "cancelled"."""
+
+    meaning: str = Field(description="What is counted, at most 15 words, in plain words. No column names.")
+    table: str = Field(description="The table whose rows are counted, as named in the business context.")
+    condition: str = Field(default="", description=(
+        "A SQL condition on that table's own columns, true for the rows that count. Empty if one row can't tell by itself."))
+    sql: str = Field(default="", description=(
+        "Only when condition is empty: one SELECT that returns one row for each thing that counts, with its id and its date."))
+    miscounts: str = Field(description="Who or what this would count by mistake, or miss, at most 20 words.")
+    rows: int | None = Field(default=None, description="Leave this empty: code counts it.")
+
+
+class WaysToMeasure(BaseModel):
+    word: str = Field(default="", description="The word of the question that needs settling, or empty if none does.")
+    ways: list[WayToMeasure] = Field(default_factory=list, description="Two or three ways to measure it. Empty if word is empty.")
+
+
+class WayChosen(BaseModel):
+    choice: int = Field(description="The number of the way to use, or 0 if none of them measures the word.")
+    reason: str = Field(description="Why, in one sentence of at most 25 words. No column names, no numbers.")
+
+
+class Definition(BaseModel):
+    """How the key word of the question is measured: the ways that were compared, and the one that was chosen."""
+
+    word: str = ""
+    ways: list[WayToMeasure] = Field(default_factory=list)
+    choice: int = 0        # 1 = the first way; 0 = none
+    reason: str = ""
+
+    @property
+    def chosen(self) -> WayToMeasure | None:
+        return self.ways[self.choice - 1] if 1 <= self.choice <= len(self.ways) else None
+
+
+class PlanDraft(BaseModel):
+    """The plan as Claude writes it."""
+
     question: str = Field(description="The question restated precisely: which metric, which periods, what is compared.")
     question_type: QuestionType = Field(default="driver", description=(
         "driver: why did something change. comparison: how do groups compare. "
@@ -124,6 +162,12 @@ class AnalysisPlan(BaseModel):
         """The part as the tools take it: 'delivery_result = Late' -> {"delivery_result": "Late"}. None for the whole metric."""
         column, _, value = (x.strip().strip("'\"`") for x in self.part.partition("="))
         return {column: value} if column else None
+
+
+class AnalysisPlan(PlanDraft):
+    """The plan as you review it: with how the key word of the question is measured, which was settled before the plan."""
+
+    definition: Definition = Field(default_factory=Definition)
 
 
 # The five simple calculations a number may come from. Claude names the calculation and its inputs;

@@ -33,7 +33,8 @@ def tool(name: str, args: dict) -> BetaToolUseBlock:
 
 class FakeLLM:
     def __init__(self, answers: list[dict] | None = None, turns: list | None = None,
-                 cost_per_call: float = 0.0, budget_usd: float = 1.0):
+                 cost_per_call: float = 0.0, budget_usd: float = 1.0, defines: bool = False):
+        self.defines = defines              # True: the answers include the definition step before the plan
         self.answers = list(answers or [])  # one canned reply (as a dict) per expected ask() call
         self.turns = list(turns or [])      # one scripted reply per expected chat() call
         self.prompts: list[str] = []
@@ -63,6 +64,8 @@ class FakeLLM:
         self.cost_by_stage[stage] = self.cost_by_stage.get(stage, 0.0) + self.cost_per_call
 
     def ask(self, *, stage: str, system: str, prompt: str, output_schema: type[BaseModel], **_) -> BaseModel:
+        if stage == "definition" and not self.defines:   # most questions have no word to settle, and most tests don't care
+            return output_schema()
         self._spend(stage)
         self.stages.append(stage)
         self.prompts.append(prompt)

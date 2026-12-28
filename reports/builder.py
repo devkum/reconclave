@@ -24,6 +24,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from agents.definition_agent import used_context
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers, unit_from_label
 from core.naming import learn, value_text
@@ -78,7 +79,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
                  charts: dict[int, ChartSpec], path: Path | None = None, approved_by: str = "you",
                  cost_usd: float | None = None) -> Path:
     """Write runs/<run_id>/report.html (or path) and return where it is."""
-    learn(state.context)
+    learn(used_context(state))
     run = state.analysis
     results = run.results_by_id
     failed = {(i.finding, str(i.value)): "may count something twice" if i.kind in KINDS else "not traced"
@@ -90,7 +91,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
         f = run.result.findings[n - 1]
         traces = trace_all(f.numbers, results)
         spec = charts.get(n)
-        html = chart_html(spec, results, state.context, first_chart) if spec else ""
+        html = chart_html(spec, results, used_context(state), first_chart) if spec else ""
         if spec and "<div" in html:
             first_chart = False
         detail, settle = tidy_numbers(f.detail), tidy_numbers(f.next_check or "")
@@ -99,7 +100,7 @@ def build_report(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
         findings.append({
             "headline": f.headline, "detail": short(detail), "full_text": cut, "confidence": CONFIDENCE[f.confidence],
             "next_check": short_check(settle), "role": story.get(n, ("", ""))[0], "link": story.get(n, ("", ""))[1],
-            "tables": [tables_html(finding_tables(f, results, state.context))],
+            "tables": [tables_html(finding_tables(f, results, used_context(state)))],
             "confidence_key": f.confidence, "chart": html, "chart_source": spec.source if spec else "",
             "numbers": [{"display": format_value(r.value, unit_from_label(r.label)), "label": r.label,
                          "evidence": r.evidence, "problem": failed.get((n, str(r.value)), ""),

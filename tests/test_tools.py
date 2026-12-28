@@ -140,7 +140,7 @@ def test_every_tool_is_registered_with_a_description():
     assert set(TOOLS) == {"describe_table", "run_sql", "compare_periods", "breakdown_by",
                           "decompose_metric", "trend", "distribution", "top_n",
                           # The statistical lens and product analytics
-                          "check_change", "outlier_effect", "mix_vs_rate", "find_causes", "expected_range", "calendar_check",
+                          "check_change", "check_groups", "outlier_effect", "mix_vs_rate", "find_causes", "expected_range", "calendar_check",
                           "unusual_points", "pareto", "correlation", "active_users", "retention_cohort", "funnel"}
     assert all(len(t.description) > 30 for t in TOOLS.values())
 

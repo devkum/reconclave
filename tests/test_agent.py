@@ -27,8 +27,10 @@ COMPARE = {"metric": "revenue", "period_a": "2026-10", "period_b": "2026-11"}
 BY_CITY = {**COMPARE, "dimension": "city"}
 
 
-def findings(numbers: list[dict], headline: str = "Revenue rose 50%.", detail: str = "") -> dict:
-    return {"answer": "Revenue rose because Delhi grew.", "caveats": ["Tiny sample."],
+def findings(numbers: list[dict], headline: str = "Revenue rose 50%.", detail: str = "", sized_by: str = "t1") -> dict:
+    return {"answer": "Revenue rose from 1,000 to 1,500 because Delhi grew.", "caveats": ["Tiny sample."],
+            "other_numbers": [{"value": 1000, "label": "October revenue", "evidence": sized_by},
+                              {"value": 1500, "label": "November revenue", "evidence": sized_by}],
             "not_established": ["Why Delhi grew: the data has no marketing information."], "next_questions": [],
             "findings": [{"headline": headline, "detail": detail,
                           "numbers": numbers, "confidence": "established"}]}
@@ -111,7 +113,7 @@ def test_tool_error_goes_back_to_claude_who_corrects_it(tiny_db, tiny_context):
     llm = FakeLLM(turns=[
         [tool("compare_periods", {**COMPARE, "metric": "sales"})],   # no such metric
         [tool("compare_periods", COMPARE)],
-        [tool(SUBMIT, findings([{"value": 50, "label": "change %", "evidence": "t2"}]))],
+        [tool(SUBMIT, findings([{"value": 50, "label": "change %", "evidence": "t2"}], sized_by="t2"))],
     ])
     run = run_analysis("Why?", PLAN, tiny_context, llm, "claude-haiku-5-5", tiny_db)
     first_reply = llm.chat_requests[1]["messages"][-1]["content"][0]
@@ -155,7 +157,7 @@ def test_analyst_instructions_reach_claude_and_steps_may_leave_the_tool_open(tin
     data["analyst_notes"] = "Check whether Pune's drop is linked to the delivery partner."
     data["steps"].append({"step": "Look at new vs returning customers", "tool": ""})
     plan = AnalysisPlan.model_validate(data)
-    llm = FakeLLM(turns=[[tool(SUBMIT, findings([], headline="Revenue rose."))]])
+    llm = FakeLLM(turns=[[tool(SUBMIT, {**findings([], headline="Revenue rose."), "answer": "Revenue rose.", "other_numbers": []})]])
     run_analysis("Why?", plan, tiny_context, llm, "claude-haiku-5-5", tiny_db)
     first = llm.chat_requests[0]["messages"][0]["content"]
     assert "Check whether Pune's drop is linked to the delivery partner." in first

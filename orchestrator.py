@@ -41,12 +41,13 @@ from pathlib import Path
 import config
 from agents import analytics_agent, report_agent, review_agent, viz_agent
 from agents.report_agent import ReportNumber
+from agents.definition_agent import with_definition
 from agents.quality_agent import explain_issues
 from agents.semantic_agent import propose_context
 from agents.transform_agent import propose_cleaning
 from core.causes import common_filters
 from core.claims import ranking_problem
-from core import cleaning, database, dq_checks, ingestion
+from core import approved as approved_before, cleaning, database, dq_checks, ingestion
 from core.logger import RunLogger
 from core.unique_counts import limit_confidence
 from core.semantic_checks import check_context
@@ -222,6 +223,16 @@ def propose_semantics(state: RunState, llm, feedback: str = "") -> None:
     state.context_approved = False
 
 
+def use_saved_semantics(state: RunState) -> None:
+    """Stage 2 without Claude: the definitions you approved for this kind of data, checked against the data of today."""
+    context = approved_before.saved_definitions(state.profiles)
+    if context is None:
+        raise ValueError("There are no approved definitions for this data.")
+    recheck_semantics(state, context)
+    state.context_approved = False
+    state.logger.log("saved_definitions_used", errors=state.context_check.errors, warnings=state.context_check.warnings)
+
+
 def recheck_semantics(state: RunState, edited: DatasetContext) -> ContextCheck:
     """Run the same code checks on your edited version."""
     with database.get_reader(state.db_path) as con:
@@ -241,6 +252,8 @@ def approve_semantics(state: RunState, proposed: DatasetContext, approved: Datas
         edited=proposed.model_dump() != approved.model_dump(),
         proposed=proposed.model_dump(), approved=approved.model_dump(),
     )
+    if not auto:   # you looked at it, so it can be offered next time
+        approved_before.save_definitions(state.profiles, approved)
 
 
 def propose_quality(state: RunState, llm) -> None:
@@ -303,23 +316,43 @@ def propose_plan(state: RunState, llm, question: str, model: str, feedback: str 
     state.plan_approved = False
 
 
+def use_saved_plan(state: RunState, question: str) -> None:
+    """Stage 5 without Claude: the plan you approved for this question. Its facts are measured again on the data of today."""
+    plan = approved_before.saved_plan(state.profiles, state.context, question)
+    if plan is None:
+        raise ValueError("There is no approved plan for this question.")
+    archive_current(state)
+    analytics_agent.measure_again(plan, state.context, state.db_path)
+    state.question, state.plan, state.plan_approved = question, plan, False
+    state.logger.log("saved_plan_used", question=question, plan=plan.model_dump())
+
+
 def approve_plan(state: RunState, proposed: AnalysisPlan, approved: AnalysisPlan, auto: bool = False) -> None:
     """Checkpoint 3: record what Claude proposed vs what you approved."""
     if not approved.steps:
         raise ValueError("The plan needs at least one step.")
+    if approved.definition.choice != proposed.definition.choice:   # you chose another way to count: measure the change that way
+        analytics_agent.measure_again(approved, state.context, state.db_path)
     state.plan, state.plan_approved = approved, True
     state.logger.log(
         "checkpoint_approved", checkpoint="analysis_plan", auto_approved=auto,
         edited=proposed.model_dump() != approved.model_dump(),
         proposed=proposed.model_dump(), approved=approved.model_dump(),
     )
+    if not auto:
+        approved_before.save_plan(state.profiles, state.context, state.question, approved)
 
 
 def analysis_context(state: RunState) -> DatasetContext:
     """The semantic layer as the current plan uses it: every tool puts rows in months by the plan's date."""
     run, plan = state.analysis, state.plan
-    column = (run.plan if run is not None else plan).date_column if (run or plan) else ""
-    return state.context.dated_by(column)
+    plan = run.plan if run is not None else plan
+    return plan_context(state.context, plan) if plan else state.context
+
+
+def plan_context(context: DatasetContext, plan: AnalysisPlan) -> DatasetContext:
+    """The semantic layer with what this plan settled: the date that decides the month, and how its key word is counted."""
+    return with_definition(context, plan.definition).dated_by(plan.date_column)
 
 
 def run_analysis(state: RunState, llm, model: str, on_event=None) -> analytics_agent.AgentRun:
@@ -327,7 +360,7 @@ def run_analysis(state: RunState, llm, model: str, on_event=None) -> analytics_a
     if not state.plan_approved:
         raise ValueError("Approve the analysis plan first.")
     state.analysis = analytics_agent.run_analysis(
-        state.question, state.plan, state.context.dated_by(state.plan.date_column), llm, model, state.db_path, state.logger, on_event,
+        state.question, state.plan, plan_context(state.context, state.plan), llm, model, state.db_path, state.logger, on_event,
     )
     return state.analysis
 

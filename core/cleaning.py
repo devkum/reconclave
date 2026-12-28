@@ -235,7 +235,7 @@ def after_cleaning_report(db_path: Path | None = None, date_rules: list[DateOrde
     original name and check that copy. The real database is opened read-only.
     """
     path = str(db_path or config.DATABASE_PATH)
-    with duckdb.connect() as mem:  # in memory, gone when the block ends
+    with database.connect(":memory:") as mem:  # in memory, gone when the block ends
         mem.execute(f"ATTACH '{path}' AS src (READ_ONLY)")
         names = [r[0] for r in mem.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_catalog = 'src'"

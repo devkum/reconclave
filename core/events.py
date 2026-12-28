@@ -14,6 +14,9 @@ share of the rows went wrong among those under way at that moment, next to the s
 Analogy: a witness statement in the file. The report may weigh it, but it can't pretend that nobody saw anything.
 """
 
+import re
+
+import config
 from core.formatting import format_period, format_value
 from core.naming import words
 from core.provenance import close_enough
@@ -59,7 +62,10 @@ def told(result: AnalysisResult, event: dict) -> bool:
 
 
 def part_name(r: ToolResult) -> str:
-    """What a filtered scan counted: 'Late'."""
+    """What a scan counted: 'Late' from its filter, or 'cancelled' from the metric cancelled_flights made for the question."""
+    if not r.args.get("filters"):
+        name = words(str(r.args.get("metric") or ""))
+        return re.sub(rf"\s*\b{re.escape(words((r.tables_used or [''])[0].removeprefix(config.CLEAN_TABLE_PREFIX)))}$", "", name) or name
     values = [v for f in (r.args.get("filters") or {}).values() for v in (f if isinstance(f, (list, tuple)) else [f])]
     return " or ".join(str(v) for v in values)
 

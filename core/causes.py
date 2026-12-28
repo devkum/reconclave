@@ -59,11 +59,13 @@ def fact_lines(facts: dict, context: DatasetContext) -> list[str]:
                  f" It usually moves about {normal} from one month to the next.")
     lines = [size]
     if "all_a" in facts:   # more late orders, or just more orders?
+        whole = words(facts["table"] if name == context.question_metric else name)
         lines.append(f"Its share of the total went from {format_value(facts['share_of_all_a_pct'], 'percent')} to "
-                     f"{format_value(facts['share_of_all_b_pct'], 'percent')}. The total, {words(name)}, moved "
+                     f"{format_value(facts['share_of_all_b_pct'], 'percent')}. The total, {whole}, moved "
                      f"{format_change(100 * (facts['all_b'] / facts['all_a'] - 1), 'percent')}.")
+    counted = words(name if name == context.question_metric else facts["table"])
     for d in facts["unusual_days"]:
-        lines.append(f"{format_period(d['day'], 'date')} was unusual: {d['rows']:,} {words(facts['table'])} instead of "
+        lines.append(f"{format_period(d['day'], 'date')} was unusual: {d['rows']:,} {counted} instead of "
                      f"about {d['typical']:,.0f} on that weekday.")
     for e in facts.get("other_dates", []):
         few = "few" if e["rows"] < e["typical"] else "many"

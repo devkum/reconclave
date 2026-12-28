@@ -52,6 +52,7 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Inches, Pt
 
+from agents.definition_agent import used_context
 from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers
 from core.naming import filter_words, learn, words
@@ -868,7 +869,7 @@ def finding_slide(deck: Deck, state, n: int, spec: ChartSpec | None) -> None:
     slide = deck.content(f.headline, source=f"Source: Reconclave, run {state.run_id}. Every number traced by "
                                             f"code to tool results {sources or 'n/a'}.",
                          eyebrow=f"Finding {deck.finding}" + (f"  ·  {role}" if role else ""))
-    tables = finding_tables(f, results, state.context)
+    tables = finding_tables(f, results, used_context(state))
     if spec is not None and spec.chart_type == "table":
         spec = None   # the finding's own table shows these rows; never show them twice
     # The code-written takeaway ("Revenue fell 6.4%. Of the revenue lost, 95% came from Pune...") under the title.
@@ -878,7 +879,7 @@ def finding_slide(deck: Deck, state, n: int, spec: ChartSpec | None) -> None:
     bottom = FOOTER_TOP - Inches(0.25)
     note, continuations = "", []
     if spec is not None:
-        drawn = add_chart(slide, spec, results[spec.source], state.context, MARGIN, top, bottom - top - Inches(0.35))
+        drawn = add_chart(slide, spec, results[spec.source], used_context(state), MARGIN, top, bottom - top - Inches(0.35))
         note = drawn[1] if drawn else ""
         if drawn and spec.y == ["explained_pct"]:   # say what the percentages are of
             note = "How much of the change goes away without each group. Groups overlap. Big ones that moved like all the others are left out."
@@ -921,7 +922,7 @@ def split_slide(deck: Deck, state, n: int) -> None:
     """
     run = state.analysis
     f = run.result.findings[n - 1]
-    tables = [t for t in finding_tables(f, run.results_by_id, state.context) if t.kind]
+    tables = [t for t in finding_tables(f, run.results_by_id, used_context(state)) if t.kind]
     if not tables or (len(tables) == 1 and len(tables[0].rows) <= 2):
         return   # one segment and its total: the finding slide already says it all
     result = run.results_by_id[tables[0].sources[0]]
@@ -1001,7 +1002,7 @@ def appendix(deck: Deck, state, keep: list[int]) -> None:
     run = state.analysis
     deck.divider("Appendix", "Supporting tables, data notes and how the numbers were produced", eyebrow="Appendix")
     # Supporting tables: as many as fit on a slide, each under its own small title.
-    tables = [(n, t) for n in keep for t in finding_tables(run.result.findings[n - 1], run.results_by_id, state.context)
+    tables = [(n, t) for n in keep for t in finding_tables(run.result.findings[n - 1], run.results_by_id, used_context(state))
               if not t.kind]   # the losses and gains tables have their own slide
     limit = FOOTER_TOP - Inches(0.3)
     slide, y = None, limit
@@ -1046,7 +1047,7 @@ def build_slides(state, draft: ReportDraft, numbers: list[ReportNumber], keep: l
                  charts: dict[int, ChartSpec], path: Path | None = None, approved_by: str = "the reviewer",
                  sections: list[tuple[str, str, list[int]]] | None = None) -> Path:
     """Write runs/<run_id>/report.pptx (or path) from the approved report and return where it is."""
-    learn(state.context)
+    learn(used_context(state))
     deck = Deck(state.run_id)
     run = state.analysis
     title = fill(draft.title, numbers)

@@ -5,7 +5,7 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | File | What it does |
 |---|---|
 | `database.py` | Opens DuckDB: a read-only reader for analysis, and a gated writer for cleaning |
-| `ingestion.py` | Loads CSVs and profiles every column |
+| `ingestion.py` | Loads CSVs, settles time zones and profiles every column |
 | `preview.py` | The raw-data preview: first 100 rows, with filters that search the whole file |
 | `dq_checks.py` | The fixed data quality checks and the quality score |
 | `issue_actions.py` | Your action per quality issue (exclude, flag, fill, cap, your own SQL) as checked SQL |
@@ -18,6 +18,8 @@ The engine room, with no AI in it except the one Claude wrapper. Loading, checki
 | `headers.py` | Checks and tidies the column headers of a query result, so tables read like a person made them |
 | `unique_counts.py` | Counts again where a total may include the same account, customer or order twice |
 | `consistency.py` | Checks that a finding's parts add up, share one date, and that the main cause explains enough |
+| `completeness.py` | Finds what an answer leaves out: the numbers before and after, a day, an outside event, an untested gap |
+| `approved.py` | Remembers the definitions and plans you approved, to use them again |
 | `causes.py` | Checks the list of possible causes, and turns what each one explains into its verdict |
 | `events.py` | Makes sure an event that explains most of a change (deliveries that stop for a week) is not left out |
 | `claims.py` | Looks up claims without a number: "fell most" and "not in the data" |
