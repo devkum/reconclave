@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from html import escape
 
-from core.headers import column_header
+from core.headers import column_header, is_fraction
 from core.provenance import places
 from core.naming import filter_words, is_abbreviation, label, learn, value_text, words
 from core.formatting import even_decimals, format_change, format_period, format_pts, format_value
@@ -46,6 +46,8 @@ def column_unit(column: str, result: ToolResult, context: DatasetContext | None,
     """How to write a number in this column: a percent, a count, or the metric's own unit."""
     if "pct" in column or column.endswith("%"):
         return "percent"
+    if is_fraction(result, column):
+        return "fraction"
     if column in COUNT_COLUMNS:
         return "count"
     if result.tool == "decompose_metric" and column in ("value_a", "value_b"):

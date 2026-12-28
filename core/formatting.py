@@ -37,6 +37,8 @@ def format_value(value, unit: str = "") -> str:
         return str(value)
     if unit in ("percent", "%", "pct"):
         return f"{value:,.1f}%"
+    if unit == "fraction":   # a part of one kept as 0.18
+        return f"{100 * value:,.1f}%"
     if unit == "share":   # a share of the losses or gains: whole percents, like the tables (95%)
         return "under 1%" if 0 < value < 1 else f"{value:,.0f}%"
     if unit in ("pts", "points"):   # An effect on the total, in % of the starting total

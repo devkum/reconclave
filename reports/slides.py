@@ -56,7 +56,7 @@ from agents.report_agent import ReportNumber, fill
 from core.formatting import format_change, format_period, format_value, tidy_numbers
 from core.naming import filter_words, learn, words
 from core.writing import short, short_check
-from dashboard.charts import (bar_label, bridge, bridge_range, bridge_texts, chart_rows, is_change, is_number, series_name,
+from dashboard.charts import (bar_label, bridge, bridge_range, bridge_texts, chart_rows, highlighted, is_change, is_number, series_names,
                               small_decimals, unit_for)
 from dashboard.tables import SummaryTable, finding_tables, formatted_rows, humanize
 from schemas.report import ChartSpec, ReportDraft
@@ -350,10 +350,10 @@ class Deck:
 
 def excel_format(values: list, unit: str) -> str:
     """A number format PowerPoint understands that writes values like our formatter: 97.4M, 45.3K, 1,234, -6.3%."""
-    if unit == "percent":
+    if unit in ("percent", "pts"):
         return '0.0"%"'
-    if unit == "pts":
-        return '0.0" pts"'
+    if unit == "fraction":   # PowerPoint multiplies by 100 itself
+        return "0.0%"
     biggest = max((abs(v) for v in values if is_number(v)), default=0)
     if biggest >= 1e9:
         return '#,##0.00,,,"B"'
@@ -499,10 +499,10 @@ def draw_chart(slide, spec: ChartSpec, result, context, left, top, height):
     data.categories = [short_date(r.get(spec.x)) if short else
                        bar_label(r, spec.x, grain) for r in rows]
     values_all = []
-    for col in spec.y:
+    for col, name in zip(spec.y, series_names(spec, result)):
         values = [r.get(col) if is_number(r.get(col)) else None for r in rows]
         values_all += values
-        data.add_series(series_name(col, result), values)
+        data.add_series(name, values)
     line = spec.chart_type == "line"
     kind = XL_CHART_TYPE.LINE_MARKERS if line else XL_CHART_TYPE.COLUMN_CLUSTERED
     two = len(spec.y) > 1
@@ -547,13 +547,8 @@ def draw_chart(slide, spec: ChartSpec, result, context, left, top, height):
             fill_colour(series.format, SLATE if i == 0 else NAVY)
             continue
         values = list(series.values)
-        if is_change(spec.y[0]):
-            biggest = max(range(len(values)), key=lambda k: abs(values[k] or 0), default=None)
-            colours = [ACCENT if k == biggest else SLATE for k in range(len(values))]
-        elif spec.x == "period" and len(values) == 2:
-            colours = [SLATE, NAVY]
-        else:
-            colours = [NAVY if k == 0 else SLATE for k in range(len(values))]
+        key = highlighted(spec, result, rows)
+        colours = [(ACCENT if is_change(spec.y[0]) else NAVY) if k == key else SLATE for k in range(len(values))]
         for k, colour in enumerate(colours):
             point_colour(series.points[k], colour)
     plot.has_data_labels = True
@@ -772,7 +767,7 @@ def summary_slide(deck: Deck, state, title: str, takeaways: list[str], summary: 
                      size=SIZE_KPI, bold=True, color=WHITE, space_after=0, head=True)
             change = "" if k.pct_change is None else format_change(k.pct_change, "percent")
             add_text(slide, change, x + w * 0.5, y + Inches(0.3), w * 0.5 - pad, Inches(0.3), size=SIZE_BODY,
-                     bold=True, align=PP_ALIGN.RIGHT, color=ACCENT if change.startswith("-") else WHITE,
+                     bold=True, align=PP_ALIGN.RIGHT, color=ACCENT if k.bad else WHITE,
                      space_after=0)
             add_text(slide, f"was {k.texts[0]}", x + w * 0.5, y + Inches(0.58),
                      w * 0.5 - pad, Inches(0.25), size=SIZE_LABEL, align=PP_ALIGN.RIGHT, color=ICE, space_after=0)

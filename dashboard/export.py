@@ -42,12 +42,14 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 
 import plotly.offline
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from core import database, sql_guard
 from core.naming import label
+from dashboard.kpis import lower_is_better, without_empty_edges
 from reports.style import BASE_CSS, font_css
 from schemas.context import DatasetContext, MetricDef
 from tools.base import (
@@ -58,8 +60,6 @@ MAX_DIMENSIONS = 3   # filters beyond three make the cube (and the page) too big
 TOP_VALUES = 8       # values kept per dimension; the rest become "Other"
 OTHER, BLANK = "Other", "(blank)"
 TEMPLATES = Path(__file__).parent / "templates"
-LOWER_IS_BETTER = ("cancel", "return", "refund", "churn", "delay", "late", "error", "complaint", "ticket",
-                   "cost", "time_to", "duration", "wait")   # a rise in these is bad news: shown in the accent colour
 AVG = re.compile(r"^\s*AVG\s*\((.+)\)\s*$", re.IGNORECASE | re.DOTALL)
 
 
@@ -119,6 +119,18 @@ def fact_tables(context: DatasetContext) -> list[str]:
         if m.table in timed:
             counts[m.table] = counts.get(m.table, 0) + 1
     return sorted(counts, key=lambda t: -counts[t])
+
+
+def part_months(rows: dict[str, int]) -> list[str]:
+    """
+    Months at the edges of the data that hold only part of a month: the nearly empty ones, and a first or last
+    month with less than half the usual rows (the data ends mid-month).
+    """
+    full = without_empty_edges(rows)
+    if len(rows) >= 4:
+        usual = median(rows.values())
+        full = [m for m in full if m not in (min(rows), max(rows)) or rows[m] >= 0.5 * usual]
+    return sorted(set(rows) - set(full))
 
 
 def build_cube(context: DatasetContext, db_path: Path | None = None, table: str | None = None) -> dict:
@@ -182,17 +194,21 @@ def build_cube(context: DatasetContext, db_path: Path | None = None, table: str 
                     for k in ([m.name] if metric_kind(m) == "sum" else [m.name + "__sum", m.name + "__n"])] + ["__rows"]
     rows = [[months.index(c[0]), *[dim_values[i].index(v) for i, v in enumerate(c[1:])],
              *[round(t.get(k, 0), 4) for k in measure_keys]] for c, t in sorted(cells.items())]
+    per_month: dict[str, int] = {}
+    for c, t in cells.items():
+        per_month[c[0]] = per_month.get(c[0], 0) + t.get("__rows", 0)
     info = context.table(table)
     return {
         "table": table,
         "title": label(table),
         "description": info.description if info else "",
         "months": months,
+        "part_months": part_months(per_month),
         "dimensions": [{"name": f"{d.table}.{d.column}", "label": label(d.column),
                         "values": dim_values[i]} for i, d in enumerate(dims)],
         "metrics": [{"name": m.name, "label": label(m.name), "unit": m.unit,
                      "kind": metric_kind(m), "description": m.description,
-                     "lower": m.unit in ("days", "hours", "minutes") or any(w in m.name.lower() for w in LOWER_IS_BETTER)}
+                     "lower": lower_is_better(m.name, m.unit)}
                     for m in metrics],
         "measures": measure_keys,
         "rows": rows,

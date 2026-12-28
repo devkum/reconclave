@@ -11,10 +11,11 @@ import pytest
 import plotly.graph_objects as go
 
 from core.formatting import compact, format_change, format_value, unit_from_label
-from dashboard.charts import (MAX_BARS, bridge, build_figure, chart_rows, check_spec, default_spec, plotly_config,
-                              title_with_filter)
+from dashboard.charts import (MAX_BARS, NAVY, SLATE, bridge, build_figure, chart_rows, check_spec, default_spec, plotly_config,
+                              series_names, title_with_filter, unit_for)
 from dashboard.tables import formatted_rows
-from dashboard.kpis import kpi_cards, latest_complete_months
+from dashboard.export import part_months
+from dashboard.kpis import KPI, kpi_cards, latest_complete_months, without_empty_edges
 from orchestrator import asked_part
 from schemas.report import ChartSpec
 from tools.base import ToolResult
@@ -202,3 +203,37 @@ def test_bridge_folds_small_movers_into_other():
     bars = bridge(spec, result)
     assert [b["label"] for b in bars][-2:] == ["Other (4)", "Nov 2026"]
     assert bars[-1]["top"] == bars[-2]["base"] or bars[-1]["top"] == bars[-2]["top"]   # the bridge lands on the new total
+
+
+def test_a_query_by_month_reads_from_left_to_right_and_shares_as_percent():
+    rows = [{"month": m, "late_share": v} for m, v in (("2017-11", 0.18), ("2017-09", 0.05), ("2017-10", 0.07))]
+    r = ToolResult(tool="run_sql", args={"title": "Late share", "headers": {}}, columns=["month", "late_share"], rows=rows, row_count=3)
+    spec = ChartSpec(finding=1, chart_type="bar", source="t1", x="month", y=["late_share"], title="Late share per month")
+    fig = build_figure(spec, r, unit_for(spec, r))
+    assert list(fig.data[0].x) == ["Sep 2017", "Oct 2017", "Nov 2017"] and list(fig.data[0].text) == ["5.0%", "7.0%", "18.0%"]
+    assert fig.data[0].marker.color == (SLATE, SLATE, NAVY)
+    assert [row["late_share"] for row in formatted_rows(r)] == ["18.0%", "5.0%", "7.0%"]
+    r.rows = [{"month": "2018-04", "late_share": 6.0}, {"month": "2018-05", "late_share": 6.5}]     # already out of 100
+    assert unit_for(spec, r) == "" and build_figure(spec, r).data[0].marker.color == (SLATE, NAVY)
+
+
+def test_the_legend_names_the_periods():
+    r = ToolResult(tool="mix_vs_rate", args={"metric": "score", "period_a": "2017-10", "period_b": "2017-11"},
+                   columns=["segment", "rate_a", "rate_b", "share_a_pct"], row_count=1,
+                   rows=[{"segment": "Late", "rate_a": 2.5, "rate_b": 2.2, "share_a_pct": 4.0}])
+    spec = ChartSpec(finding=1, chart_type="bar", source="t1", x="segment", y=["rate_a", "rate_b"], title="Score")
+    assert [bar.name for bar in build_figure(spec, r).data] == ["Oct 2017", "Nov 2017"]
+    assert series_names(spec.model_copy(update={"y": ["rate_a", "share_a_pct"]}), r) == ["Oct 2017", "Share, Oct 2017"]
+
+
+def test_a_few_stray_records_are_not_a_month(tmp_path, tiny_context):
+    rows = {"2018-05": 6873, "2018-06": 6167, "2018-07": 6292, "2018-08": 6512, "2018-09": 16, "2018-10": 4}
+    assert without_empty_edges(rows)[-1] == "2018-08" and part_months(rows) == ["2018-09", "2018-10"]
+    assert part_months({**rows, "2018-06": 3}) == ["2018-09", "2018-10"]          # a gap in the middle is news, not an edge
+    assert without_empty_edges({"2018-08": 500, "2018-09": 1}) == ["2018-08", "2018-09"]   # too few months to judge
+
+
+def test_a_rise_in_late_orders_is_bad_news():
+    card = lambda metric, change: KPI(metric=metric, description="", unit="count", period_a="", period_b="", value_a=1, value_b=1, pct_change=change)
+    assert card("Late: order count", 44.8).bad and not card("Late: order count", -5.0).bad
+    assert card("revenue", -5.0).bad and not card("latest_revenue", 5.0).bad and not card("revenue", None).bad

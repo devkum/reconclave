@@ -134,18 +134,17 @@ function segValues(p, m, di, month) {   // value per value of dimension di, igno
 }
 const filtered = p => p.filters.some(f => f >= 0);
 
-// A month with far fewer rows than usual at the end of the data is only partly covered (data ends mid-month).
-function partialMonths(p) {
-  const c = col(p, "__rows"), counts = p.months.map((_, i) => p.rows.filter(r => r[0] === i).reduce((s, r) => s + r[c], 0));
-  const sorted = [...counts].sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)];
-  const out = new Set();
-  if (counts.length >= 4) for (const i of [0, counts.length - 1]) if (counts[i] < 0.5 * median) out.add(p.months[i]);
-  return out;
-}
-const PARTIAL = new Set(DATA.pages.length ? [...partialMonths(DATA.pages[0])] : []);
-const complete = MONTHS.filter(m => !PARTIAL.has(m));
+// Months at the edges of the data that hold only part of a month, per page (worked out when the file is built).
+DATA.pages.forEach(p => { p.part = new Set(p.part_months); });
+// A month is full when every page has it in full. Pages that don't overlap in time: go by the first page.
+const isFull = (p, m) => p.months.includes(m) && !p.part.has(m);
+const everywhere = MONTHS.filter(m => DATA.pages.every(p => isFull(p, m)));
+const complete = everywhere.length > 1 ? everywhere : MONTHS.filter(m => isFull(DATA.pages[0], m));
+const PARTIAL = new Set(MONTHS.filter(m => !DATA.pages.some(p => isFull(p, m))));
+const full = MONTHS.filter(m => !PARTIAL.has(m));
+const SPAN = full.length ? [full[0], full[full.length - 1]] : [MONTHS[0], MONTHS[MONTHS.length - 1]];   // the trends start without stray months
 const state = { tab: TABS[0].id, monthB: complete[complete.length - 1] || MONTHS[MONTHS.length - 1],
-                monthA: complete[complete.length - 2] || MONTHS[0], from: MONTHS[0], to: MONTHS[MONTHS.length - 1] };
+                monthA: complete[complete.length - 2] || MONTHS[0], from: SPAN[0], to: SPAN[1] };
 
 // ---------- takeaway lines, written by code from the numbers ----------
 function effects(p, m) {   // every (dimension, value, change, effect on total in %) for the two compared months
@@ -169,7 +168,7 @@ function headline(p, m) {
   return text;
 }
 function trendLine(p, m, months) {
-  const pts = months.map(mo => [mo, monthValue(p, m, mo)]).filter(x => x[1] !== null && !PARTIAL.has(x[0]));
+  const pts = months.map(mo => [mo, monthValue(p, m, mo)]).filter(x => x[1] !== null && !p.part.has(x[0]));
   if (pts.length < 2) return "";
   const peak = pts.reduce((x, y) => y[1] > x[1] ? y : x), low = pts.reduce((x, y) => y[1] < x[1] ? y : x);
   const first = pts[0], last = pts[pts.length - 1];
@@ -184,7 +183,7 @@ const baseLayout = extra => Object.assign({
   height: 280, margin: { l: 56, r: 14, t: 10, b: 40 }, font: { family: "Inter, Segoe UI, Helvetica, Arial, sans-serif", size: 12, color: MUTED },
   paper_bgcolor: "white", plot_bgcolor: "white", showlegend: false,
   hoverlabel: { bgcolor: "white", bordercolor: GRID, font: { color: TEXT } },
-  xaxis: { showgrid: false, linecolor: GRID, type: "category" }, yaxis: { gridcolor: GRID, zerolinecolor: "#bdbdbd" },
+  xaxis: { showgrid: false, linecolor: GRID, type: "category", automargin: true }, yaxis: { gridcolor: GRID, zerolinecolor: "#bdbdbd" },
 }, extra || {});
 const config = { displaylogo: false, responsive: true, modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d"],
                  toImageButtonOptions: { format: "png", scale: 2 } };
@@ -202,7 +201,7 @@ function kpiCard(parent, p, m, area) {
   card.innerHTML = `<div class="name">${area ? esc(area) + " · " : ""}${esc(m.label)}</div><div class="value">${fmt(b, m.unit)}</div>
     <div class="small">was ${fmt(a, m.unit)}${c === null ? "" : ` · <span class="${isBad(m, c) ? "bad" : "good"}">${pctText(c)}</span>`}
     ${m.kind === "fixed" && filtered(p) ? " · whole data" : ""}</div>`;
-  const months = trendMonths(), y = months.map(mo => PARTIAL.has(mo) ? null : monthValue(p, m, mo));
+  const months = trendMonths(), y = months.map(mo => p.part.has(mo) ? null : monthValue(p, m, mo));
   const sp = el("div", "spark"); card.appendChild(sp);
   const last = y.map((v, i) => v === null ? -1 : i).filter(i => i >= 0).pop();
   Plotly.newPlot(sp, [{ x: months.map(monthName), y, type: "scatter", mode: "lines+markers", line: { color: NAVY, width: 1.5 },
@@ -214,13 +213,13 @@ function kpiCard(parent, p, m, area) {
 
 function trendPanel(parent, p, m) {
   const panel = el("div", "panel"); parent.appendChild(panel);
-  const months = trendMonths(), y = months.map(mo => PARTIAL.has(mo) ? null : monthValue(p, m, mo));
+  const months = trendMonths(), y = months.map(mo => p.part.has(mo) ? null : monthValue(p, m, mo));
   panel.appendChild(el("h3", "", esc(m.label) + (m.kind === "fixed" && filtered(p) ? " <span class='chip'>whole data</span>" : "")));
   panel.appendChild(el("div", "takeaway", esc(trendLine(p, m, months))));
   plot(panel, 240, [{ x: months.map(monthName), y, type: "scatter", mode: "lines+markers", line: { color: NAVY, width: 2 },
     marker: { size: 7, color: months.map(mo => mo === state.monthB || mo === state.monthA ? ACCENT : NAVY) },
     customdata: y.map(v => fmt(v, m.unit)), hovertemplate: "%{x}<br>%{customdata}<extra></extra>" }]);
-  if (months.some(mo => PARTIAL.has(mo))) panel.appendChild(el("div", "note", "Part-covered months at the edge of the data are left out."));
+  if (months.some(mo => p.part.has(mo))) panel.appendChild(el("div", "note", "Part-covered months at the edge of the data are left out."));
 }
 
 function splitTable(rows, side, unit, dimLabel) {
@@ -295,7 +294,7 @@ function totalsPanel(parent, p, m, di) {
 function tableView(parent, p) {
   const months = trendMonths().slice().reverse();
   let html = "<table><tr><th>Month</th>" + p.metrics.map(m => `<th>${esc(m.label)}</th>`).join("") + "</tr>";
-  for (const mo of months) html += `<tr><td>${monthName(mo)}${PARTIAL.has(mo) ? " <span class='chip'>part month</span>" : ""}</td>` +
+  for (const mo of months) html += `<tr><td>${monthName(mo)}${p.part.has(mo) ? " <span class='chip'>part month</span>" : ""}</td>` +
     p.metrics.map(m => `<td>${fmt(monthValue(p, m, mo), m.unit)}</td>`).join("") + "</tr>";
   const panel = el("div", "panel", html + "</table>"); parent.appendChild(panel);
 }
@@ -371,7 +370,7 @@ function buildControls() {
   }
   document.getElementById("reset").onclick = () => {
     state.monthB = complete[complete.length - 1] || MONTHS[MONTHS.length - 1]; state.monthA = complete[complete.length - 2] || MONTHS[0];
-    state.from = MONTHS[0]; state.to = MONTHS[MONTHS.length - 1];
+    state.from = SPAN[0]; state.to = SPAN[1];
     DATA.pages.forEach(p => p.filters = p.filters.map(() => -1));
     for (const id of ["monthB", "monthA", "from", "to"]) document.getElementById(id).value = state[id];
     draw();
