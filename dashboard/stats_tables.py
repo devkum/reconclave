@@ -180,12 +180,13 @@ def stats_table(cid: str, r: ToolResult, context):
 
 
 CAUSE_ROWS, METRIC_ROWS = 6, 7
+OTHER_DATES = "Unusually quiet or busy days"
 
 
 def cause_tables(cid: str, r: ToolResult, context, cited: list[float]) -> list:
     """
-    The parts of a cause scan (find_causes) that a finding uses: the groups, the other metrics or the unusual
-    days. Which ones is decided by the numbers it cites; with none of them cited, the groups.
+    The parts of a cause scan (find_causes) that a finding uses: the groups, the other metrics, the unusual
+    days or the unusual stretches on other dates. Which ones is decided by the numbers it cites; with none of them cited, the groups.
     """
     return [make(cid, r, context) for make in cause_parts(r, cited)]
 
@@ -193,14 +194,27 @@ def cause_tables(cid: str, r: ToolResult, context, cited: list[float]) -> list:
 def cause_parts(r: ToolResult, cited: list[float]) -> list:
     """The table makers for the parts of a cause scan that the cited numbers come from."""
     from core.provenance import close_enough, numbers_in
-    if r.error or not r.rows:
+    if r.error:
         return []
     s = r.summary
-    parts = [(groups_table, r.rows), (metrics_table, s.get("other_metrics") or []), (days_table, s.get("unusual_days") or [])]
+    parts = [(groups_table, r.rows), (metrics_table, s.get("other_metrics") or []), (days_table, s.get("unusual_days") or []),
+             (dates_table, s.get("unusual_on_other_dates") or [])]
     overall = numbers_in({k: v for k, v in s.items() if not isinstance(v, list)})
     special = [v for v in cited if not any(close_enough(v, o) for o in overall)]
     used = [make for make, rows in parts if rows and any(close_enough(v, n) for v in special for n in numbers_in(rows))]
-    return used[:2] or [groups_table]
+    return used[:2] or ([groups_table] if r.rows else [])
+
+
+def dates_table(cid: str, r: ToolResult, context):
+    """The stretches of quiet or busy days on the other dates of the same records: deliveries during a strike."""
+    from dashboard.tables import SummaryTable, date_words
+    events = r.summary["unusual_on_other_dates"]
+    rows = [[label(date_words(e["date_column"])), _p(e["from"]), _p(e["to"]), format_value(e["rows"], "count"),
+             format_value(e["typical"], "count")] for e in events]
+    tables = {e["date_column"].split(".")[0] for e in events}
+    counted = label(words(tables.pop())) if len(tables) == 1 else "Rows"
+    return SummaryTable(title=OTHER_DATES, header=["Counted by", "From", "To", counted, "Normally"], rows=rows,
+                        numeric=[False, False, False, True, True], sources=[cid], note="The data shows that something happened, not what.")
 
 
 def mix_driver(r: ToolResult, unit: str) -> str:

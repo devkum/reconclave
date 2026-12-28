@@ -218,7 +218,8 @@ def comparison_table(ids: list[str], results: dict[str, ToolResult], context) ->
         if (r.args["period_a"], r.args["period_b"]) != pair:
             continue   # a different pair of periods belongs in its own table, not mixed in here
         if r.tool == "compare_periods":
-            add(humanize(r.args["metric"]), r.summary["value_a"], r.summary["value_b"], r.summary.get("unit", ""), cid)
+            part = f" ({filter_words(r.summary['filter'])})" if r.summary.get("filter") else ""   # late orders are not all orders
+            add(humanize(r.args["metric"]) + part, r.summary["value_a"], r.summary["value_b"], r.summary.get("unit", ""), cid)
         else:
             total, count = r.args["total_metric"], r.args["count_metric"]
             unit = metric_unit(r, context)
@@ -726,7 +727,8 @@ def finding_tables(finding, results: dict[str, ToolResult], context=None) -> lis
     finding that cites neither gets one table of its first cited result.
     """
     learn(context)
-    ids = [cid for cid in cited_ids(finding) if cid in results and not results[cid].error and results[cid].rows]
+    ids = [cid for cid in cited_ids(finding) if cid in results and not results[cid].error
+           and (results[cid].rows or results[cid].tool == "find_causes")]   # a cause scan can hold events and no groups
     tables = []
     comparison = comparison_table(ids, results, context)
     if comparison:
@@ -741,7 +743,7 @@ def finding_tables(finding, results: dict[str, ToolResult], context=None) -> lis
             if t:
                 tables.append(t)
     # A statistical check the finding cites gets its own small table ("Is the change real?").
-    from dashboard.stats_tables import cause_tables, stats_table
+    from dashboard.stats_tables import OTHER_DATES, cause_tables, stats_table
     for cid in ids:
         if len(tables) >= 4:
             break
@@ -752,13 +754,22 @@ def finding_tables(finding, results: dict[str, ToolResult], context=None) -> lis
         if extra:
             tables.append(extra)
     if not tables:
-        usable = [cid for cid in ids if results[cid].tool != "describe_table"]
+        usable = [cid for cid in ids if results[cid].tool != "describe_table" and results[cid].rows]
         if usable:
             tables.append(list_table(usable[0], results[usable[0]], context, finding))
+    elif not breakdown:
+        # A query Claude wrote for this finding holds its evidence: "of 443 late orders, 398 were on the way" needs more
+        # than the two totals. It comes first when the finding's first number is in it.
+        own = next((cid for cid in ids if results[cid].tool == "run_sql"), None)
+        if own and len(tables) < 4:
+            first = finding.numbers and own in finding.numbers[0].sources
+            tables.insert(0 if first else len(tables), list_table(own, results[own], context, finding))
     # Say once, under the last table, which date put the rows in these months.
-    dates = {results[cid].summary.get("dated_by") for t in tables for cid in t.sources if cid in results} - {None}
-    if len(dates) == 1 and tables:
-        tables[-1].note = (tables[-1].note + " " if tables[-1].note else "") + f"Months by {date_words(dates.pop())}."
+    # The table of events on other dates names its own date in every row.
+    monthly = [t for t in tables if t.title != OTHER_DATES]
+    dates = {results[cid].summary.get("dated_by") for t in monthly for cid in t.sources if cid in results} - {None}
+    if len(dates) == 1 and monthly:
+        monthly[-1].note = (monthly[-1].note + " " if monthly[-1].note else "") + f"Months by {date_words(dates.pop())}."
     return tables
 
 

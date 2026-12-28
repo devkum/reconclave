@@ -124,8 +124,8 @@ def test_a_question_about_a_part_leads_with_that_part_and_its_share(tiny_db, tin
     assert only == {"city": "Pune"}
     part, share, *rest = kpi_cards(tiny_context, tiny_db, periods=("2026-10", "2026-11"), first="revenue", only=only)
     s = calls["t0"].summary
-    assert (part.value_a, part.value_b) == (s["value_a"], s["value_b"]) and "Pune" in part.metric
-    assert share.value_a == pytest.approx(100 * s["value_a"] / 1000) and share.metric.startswith("share of")
+    assert (part.value_a, part.value_b) == (s["value_a"], s["value_b"]) and part.metric == "Pune: revenue"
+    assert share.value_a == pytest.approx(100 * s["value_a"] / 1000) and share.metric == "Pune: share of revenue"
     assert rest[0].metric == "revenue" and len(rest) == 2
     split = run_tool("breakdown_by", {"metric": "revenue", "dimension": "city", **OCT_NOV, "filters": {"city": "Pune"}}, tiny_context, tiny_db)
     assert split.rows[0]["share_of_segment_a_pct"] == 100
