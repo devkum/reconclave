@@ -245,6 +245,30 @@ def test_claude_gets_the_facts_before_it_lists_causes(shop):
     assert propose_plan("Why?", shop[1], broke, "fake", shop[0]).possible_causes == []
 
 
+def test_a_metric_name_that_does_not_exist_is_corrected(shop):
+    """"Late orders" is a part of a metric. The facts must not go missing without anyone noticing."""
+    late = {**WHY, "question": "Why did late orders rise?", "metric": "late orders", "date_column": ""}
+    target = {"metric": "order_count", "part": "delivery_result = Late", **OCT_NOV}
+    ask = lambda *answers: FakeLLM(answers=[late, *answers, {"causes": [cause()]}])
+    llm = ask(target)
+    plan = propose_plan(late["question"], shop[1], llm, "fake", shop[0])
+    assert llm.stages == ["analysis_plan", "plan_target", "possible_causes"] and "Unknown metric 'late orders'" in llm.prompts[1]
+    assert (plan.metric, plan.filters, plan.facts_problem) == ("order_count", {"delivery_result": "Late"}, "")
+    scan = run(shop, "compare_periods", metric="order_count", **OCT_NOV, filters=plan.filters).summary
+    assert plan.facts[0].startswith(f"Order count (delivery result Late) went from {scan['value_a']} in Oct 2026 to {scan['value_b']} in Nov")
+    assert f"to {scan['share_of_all_b_pct']:.1f}%" in plan.facts[1] and plan.facts[0] in llm.prompts[2]
+    # Still wrong after that, or nothing fits: the reviewer reads why, and Claude knows it has no facts.
+    for answer_, says in (({**target, "part": "delivery_result = late"}, "Values in these periods: Late, On time"),
+                          ({**target, "metric": "late parcels"}, "Unknown metric 'late parcels'"), ({"metric": ""}, "None of the approved metrics")):
+        llm = ask(answer_)
+        plan = propose_plan(late["question"], shop[1], llm, "fake", shop[0])
+        assert plan.facts == [] and says in plan.facts_problem and plan.facts_problem in llm.prompts[2]
+        assert plan.possible_causes and plan.metric in ("order_count", "")
+    # A plan that names everything right costs no extra call.
+    fine = FakeLLM(answers=[WHY, {"causes": [cause()]}])
+    assert propose_plan("Why?", shop[1], fine, "fake", shop[0]).facts and "plan_target" not in fine.stages
+
+
 def test_code_checks_the_list_of_causes(shop):
     plan = AnalysisPlan.model_validate(WHY)
     causes = [PossibleCause(**c) for c in [

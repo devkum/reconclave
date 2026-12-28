@@ -80,6 +80,22 @@ class PossibleCauses(BaseModel):
     causes: list[PossibleCause] = Field(description="The causes worth testing, most likely first. At most five.")
 
 
+METRIC_HELP = ("Only for driver questions: the metric that changed, copied exactly from the metric list. A part of a metric has no "
+               "name of its own: for late orders, give the metric that counts orders and put the rest in part.")
+PART_HELP = ("Only when the question is about one part of the metric: that part as 'column = value', e.g. 'delivery_result = Late' "
+             "for late orders. A dimension or status column of the business context. Empty for the whole metric.")
+PERIOD_HELP = "Only for driver questions: the {} period, 'YYYY-MM' or 'YYYY-MM-DD..YYYY-MM-DD'."
+
+
+class PlanTarget(BaseModel):
+    """What a "why" question is about, so code can measure it: which metric, which part of it, which two periods."""
+
+    metric: str = Field(default="", description=METRIC_HELP + " Empty if no metric in the list measures it.")
+    part: str = Field(default="", description=PART_HELP)
+    period_a: str = Field(default="", description=PERIOD_HELP.format("earlier"))
+    period_b: str = Field(default="", description=PERIOD_HELP.format("later"))
+
+
 class AnalysisPlan(BaseModel):
     question: str = Field(description="The question restated precisely: which metric, which periods, what is compared.")
     question_type: QuestionType = Field(default="driver", description=(
@@ -91,15 +107,23 @@ class AnalysisPlan(BaseModel):
         "than the question asks. Must be a timestamp column in the business context. Empty: each table's own date."))
     possible_causes: list[PossibleCause] = Field(default_factory=list, description=(
         "Leave this empty: it is filled in a separate step."))
-    metric: str = Field(default="", description="Only for driver questions: the metric that changed, by its name in the metric list.")
-    period_a: str = Field(default="", description="Only for driver questions: the earlier period, 'YYYY-MM' or 'YYYY-MM-DD..YYYY-MM-DD'.")
-    period_b: str = Field(default="", description="Only for driver questions: the later period, written the same way.")
+    metric: str = Field(default="", description=METRIC_HELP)
+    part: str = Field(default="", description=PART_HELP)
+    period_a: str = Field(default="", description=PERIOD_HELP.format("earlier"))
+    period_b: str = Field(default="", description=PERIOD_HELP.format("later"))
     facts: list[str] = Field(default_factory=list, description="Leave this empty: code fills it in.")
+    facts_problem: str = Field(default="", description="Leave this empty: code fills it in.")
     steps: list[PlanStep] = Field(description="3 to 6 steps in the order you will take them.")
     checks: list[Check] = Field(default_factory=list, description=(
         "The statistical checks this question needs, at most 3, chosen by question type (see the instructions). "
         "Each one is run on the main change or the main driver only, never on everything."))
     analyst_notes: str = Field(default="", description="Leave this empty: the human reviewer fills it in.")
+
+    @property
+    def filters(self) -> dict | None:
+        """The part as the tools take it: 'delivery_result = Late' -> {"delivery_result": "Late"}. None for the whole metric."""
+        column, _, value = (x.strip().strip("'\"`") for x in self.part.partition("="))
+        return {column: value} if column else None
 
 
 # The five simple calculations a number may come from. Claude names the calculation and its inputs;

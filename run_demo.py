@@ -107,6 +107,8 @@ def main() -> None:
         orchestrator.propose_plan(state, llm, args.question, model)
         orchestrator.approve_plan(state, state.plan, state.plan, auto=True)
         print(f"Run {state.run_id}. Plan: " + " | ".join(s.step for s in state.plan.steps))
+        if state.plan.facts_problem:
+            print(f"The change could not be measured before the causes were listed: {state.plan.facts_problem}")
     except LLMError as e:
         print(f"\nStopped: {e}")
         return

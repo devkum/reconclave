@@ -20,7 +20,7 @@ Then write a plan of 3 to 6 steps. Rules:
 7. If the data cannot answer part of the question (for example, there is no cost data for a profit question), include a final step that says so instead of planning around it.
 8. Write steps as plain statements of what each one finds out. Never use "I" or "we".
 
-For a driver question, also fill in metric, period_a (the earlier period) and period_b (the later one), so code can measure the change before anything else. Leave possible_causes empty: they are listed in a separate step, once the size of the change is known.
+For a driver question, also fill in metric, part, period_a (the earlier period) and period_b (the later one), so code can measure the change before anything else. metric is a name from the metric list, copied exactly. When the question is about a part of a metric (late orders, refunded invoices, one city), metric is the whole (the count of orders) and part names the rest ('delivery_result = Late'). Leave possible_causes empty: they are listed in a separate step, once the size of the change is known.
 
 Then pick the statistical checks (checks, at most 3). They make the answer trustworthy; they are not extra angles. Pick by question type:
 

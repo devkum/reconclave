@@ -69,7 +69,8 @@ def test_catalogue_leaves_out_untraced_numbers_and_dropped_findings():
 
 OCT_NOV = {"period_a": "2026-10", "period_b": "2026-11"}
 PLAN = {"question": "Why did revenue fall from 2026-10 to 2026-11?",
-        "steps": [{"step": "Size it", "tool": "compare_periods"}, {"step": "By city", "tool": "breakdown_by"}]}
+        "steps": [{"step": "Size it", "tool": "compare_periods"}, {"step": "By city", "tool": "breakdown_by"}],
+        "metric": "revenue", **OCT_NOV}
 
 
 def submit(messages):

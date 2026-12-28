@@ -8,6 +8,7 @@ The instructions each agent sends to Claude, as plain Markdown, so they can be r
 | `data_quality.md` | Quality agent |
 | `cleaning.md` | Cleaning agent |
 | `analysis_plan.md` | Planner |
+| `plan_target.md` | Possible causes agent, when code can't measure what the plan names |
 | `possible_causes.md` | Possible causes agent |
 | `analytics_agent.md` | Analytics agent (the tool loop) |
 | `review_finding.md` | Review agent ("Question this") |

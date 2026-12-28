@@ -1175,6 +1175,10 @@ def causes_section(plan: AnalysisPlan) -> list[dict]:
         with st.expander("What code measured before Claude wrote this list"):
             for fact in plan.facts:
                 st.markdown(f"- {md_safe(fact)}")
+    if plan.facts_problem:   # never let a list pass as informed by facts it did not have
+        st.warning("**Code could not measure this change first, so the list rests on Claude's view of the business alone.** "
+                   f"{md_safe(plan.facts_problem)} To fix it, ask for a new plan at the bottom of this page and name the "
+                   "metric and both periods.")
     causes = item_list(
         "causes", [c.model_dump() for c in plan.possible_causes], CAUSE_FIELDS,
         lambda c: [f"If true: {c['expect']}" if c.get("expect") else "", f"How we test it: {c['test']}" if c.get("test") else ""],
@@ -1252,7 +1256,8 @@ def stage_plan() -> None:
             steps=[{"step": s["step"].strip(), "tool": "" if s.get("tool") in (None, "", CLAUDE_DECIDES) else s["tool"]}
                    for s in steps],
             possible_causes=[{k: v for k, v in c.items() if k != "added"} for c in causes],
-            metric=plan.metric, period_a=plan.period_a, period_b=plan.period_b, facts=plan.facts)
+            metric=plan.metric, part=plan.part, period_a=plan.period_a, period_b=plan.period_b, facts=plan.facts,
+            facts_problem=plan.facts_problem)
 
     clicked = st.button("Approve plan and run the analysis", type="primary")
     try:

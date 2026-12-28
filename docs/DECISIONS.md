@@ -592,6 +592,15 @@ as a maximum, so they shrink to fit a narrower card instead of spilling out of i
   The split by stage is plain: 21.7% of the orders under way on 25 May came late, against 9.3% a month earlier, and the
   other stages did not get worse. In November 2017 the same test explains 23% at most, so it doesn't fire on every sale.
 
+### D69. A change that can't be measured is corrected or said, never skipped
+- **Chose:** a plan names the metric and, apart from it, the part it is about ("delivery result = Late" of the order
+  count). When code can't measure what the plan names, Claude gets the reason and corrects the metric, the part or the
+  periods once. If that fails too, checkpoint 3 says that the list of causes was written without facts, and why.
+- **Considered:** guessing the closest metric name in code; stopping the plan.
+- **Why:** a live plan named "late orders", which is a part of a metric and not a metric. The facts were skipped, only
+  the log said so, and the list of causes looked as well informed as any other.
+- **Limit:** one part, with one value. The correction is one more small call, only when it is needed.
+
 ### D66. A part of a count is shown next to its whole
 - **Chose:** with a filter, a count or total also gives its share of all rows, per group too. When most tool calls are
   about one part of a metric ("late orders"), that part and its share lead the number cards.

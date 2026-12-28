@@ -167,6 +167,13 @@ def test_question_plan_and_findings(app):
     press = lambda label, n: ([b for b in at.button if b.label == label][n].click(), at.run())
     shown = lambda words: any(words in m.value for m in at.markdown)
     assert shown("Revenue went from") and shown("Can't be tested with this data")
+    # If code could not measure the change, the page says that the list was written without facts.
+    assert not at.warning
+    at.session_state["state"].plan.facts_problem = "Unknown metric 'late orders'."
+    at.run()
+    assert "could not measure this change" in at.warning[0].value and "late orders" in at.warning[0].value
+    at.session_state["state"].plan.facts_problem = ""
+    at.run()
     press("Edit", 2)   # the third step (code added the scan as the second)
     box("What this step finds out").input("Split the change by city.")
     press("Edit", 2)   # the first cause; the step stays open with what was typed

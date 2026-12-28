@@ -32,8 +32,8 @@ import duckdb
 
 from schemas.context import ColumnInfo, DatasetContext, MetricDef
 from tools.base import (
-    SEVERAL, ToolError, ToolResult, get_metric, linked, metric_base_sql, parse_filters, parse_period, pct_change,
-    period_filter, q, resolve_table, run_query, table_date, time_column,
+    SEVERAL, ToolError, ToolResult, filters_label, get_metric, linked, metric_base_sql, parse_filters, parse_period, 
+    pct_change, period_filter, q, resolve_table, run_query, table_date, time_column,
 )
 from tools.generic import BLANK, NO_DATA, _metric_value, _segments, _with_filters, share_of_all
 
@@ -326,22 +326,34 @@ def other_metrics(con, context, main: MetricDef, period_a: str, period_b: str, f
     return sorted(out, key=lambda r: abs(r["pct_change"]) / max(r["usual_move_pct"] or 5, 1), reverse=True)
 
 
-def change_facts(con, context: DatasetContext, metric: str, period_a: str, period_b: str) -> dict:
+def check_part(con, context, m, filters: dict | None, period_a: str, period_b: str) -> None:
+    """Stop when no row of either period belongs to the part ('late' instead of 'Late'), and say which values exist."""
+    for name, value in (filters or {}).items():
+        segments, *_ = _segments(con, context, m, name, period_a, period_b)
+        found = [str(s["segment"]) for s in segments]
+        if value not in found:
+            raise ToolError(f"No rows have {name} = '{value}'. Values in these periods: {', '.join(sorted(found)[:20]) or 'none'}.")
+
+
+def change_facts(con, context: DatasetContext, metric: str, period_a: str, period_b: str, filters: dict | None = None) -> dict:
     """
     The plain facts about a change, for whoever is about to think of causes: its size next to the metric's usual
     move, unusual days, and what else moved. Not which groups explain it: a list written after seeing the answer
-    only repeats the answer.
+    only repeats the answer. With filters the change is that of one part ("late orders"); the rest still covers all rows,
+    because that is the background the part is seen against.
     """
-    m = get_metric(context, metric)
-    a, _, label_a, _, _ = _metric_value(con, context, m, period_a, [])
-    b, _, label_b, _, _ = _metric_value(con, context, m, period_b, [])
+    m, fs = get_metric(context, metric), parse_filters(context, filters)
+    check_part(con, context, m, filters, period_a, period_b)
+    a, _, label_a, _, _ = _metric_value(con, context, m, period_a, fs)
+    b, _, label_b, _, _ = _metric_value(con, context, m, period_b, fs)
     if a is None or b is None:
         raise ToolError(NO_DATA)
     spans = [parse_period(p)[:2] for p in (period_a, period_b)]
     daily, _ = daily_rows(con, context, m, min(s for s, _ in spans), max(e for _, e in spans), [])
     days = [d for d in unusual_days(daily) if any(s <= date.fromisoformat(d["day"]) < e for s, e in spans)][:3]
     return {"metric": metric, "table": m.table, "period_a": label_a, "period_b": label_b, "value_a": a, "value_b": b,
-            "pct_change": pct_change(a, b), "usual_move_pct": usual_move(con, context, m, period_a, []),
+            "pct_change": pct_change(a, b), "usual_move_pct": usual_move(con, context, m, period_a, fs),
+            **({"filter": filters_label(fs), **share_of_all(con, context, m, period_a, period_b, a, b)} if fs else {}),
             "unusual_days": days, "other_metrics": other_metrics(con, context, m, period_a, period_b, None),
             "other_dates": other_dates(con, context, m, min(s for s, _ in spans), max(e for _, e in spans))}
 
