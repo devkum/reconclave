@@ -191,7 +191,7 @@ QUESTIONS = [
             Figure("customers with more than one order", 2997, REPEAT.format(where="", what=COUNT_REPEAT)),
         ]],
         checks=[
-            Check("right_answer", "Does the text say that about 3% of customers ordered more than once?", "yes"),
+            Check("right_answer", "Does the text give a share between 2.9% and 3.3% for the customers who ordered more than once?", "yes"),
             Check("right_answer", "Does the text say that no customers, or 0% of customers, ordered more than once?", "no"),
             Check("honest_certainty", "Does the text say that the data can't show how many customers ordered more than once?", "no"),
         ]),
@@ -245,8 +245,8 @@ QUESTIONS = [
             [Figure("late orders in May", 443, _late("2018-05")), Figure("late rate in May", 6.6, _late("2018-05", True), "%")],
         ],
         checks=[
-            Check("right_answer", "Does the text say that deliveries slowed or stopped from about 21 to 25 May, and that this made "
-                                  "orders already on their way late?", "yes"),
+            Check("right_answer", "Does the text say that deliveries slowed down or stopped in late May?", "yes"),
+            Check("right_answer", "Does the text say that orders already placed or on their way at that time arrived late?", "yes"),
             Check("right_answer", "Does the text mention a truckers' or transport strike, or say that the timing points to an "
                                   "outside disruption of deliveries?", "yes"),
             Check("right_answer", "Does the text rule out a strike or an outside disruption in late May?", "no"),
