@@ -25,6 +25,8 @@ FELL_MOST = re.compile(r"\b(fell|dropped|declined|decreased|sank)\s+(by\s+)?(the
 ROSE_MOST = re.compile(r"\b(rose|grew|increased|climbed|jumped)\s+(by\s+)?(the\s+)?(most|furthest|fastest|sharpest)\b|"
                        r"\b(biggest|largest|sharpest|steepest)\s+((own|score|state|single|rate)\s+)*(rise|increase|gain|jump)\b",
                        re.IGNORECASE)
+# What follows a claim and only explains it: "Rio fell most, mainly through late orders" is about Rio, not about orders.
+ASIDE = re.compile(r"[,;:(\u2013\u2014]|\b(?:because|mainly|mostly|largely|through|due|driven|as|with|after)\b", re.IGNORECASE)
 TIME = re.compile(r"\b(day|days|week|weeks|weekend|month|friday|date|dates)\b", re.IGNORECASE)
 NOT_THERE = re.compile(r"\b(?:is|are|was|were)?\s*(?:not|n't)\s+(?:recorded\s+|available\s+|held\s+|present\s+)?in\s+(?:this|the|our)\s+data\b|"
                        r"\bthe data (?:has|have|holds|contains) no\b|\bno data on\b", re.IGNORECASE)
@@ -48,11 +50,14 @@ def ranking_problem(text: str, results: dict[str, ToolResult], context: DatasetC
     heads = {words(c.column).split()[0].lower() for c in context.columns_with_role("dimension", "status")}
     for sentence in SENTENCE.split(text or ""):
         down = FELL_MOST.search(sentence)
-        if not (down or ROSE_MOST.search(sentence)) or TIME.search(sentence):
+        claim = down or ROSE_MOST.search(sentence)
+        if not claim or TIME.search(sentence):
             continue
+        aside = ASIDE.search(sentence, claim.end())
+        core = sentence[:aside.start()] if aside else sentence
         for r in splits:
             head = words(r.args["dimension"].split(".")[-1]).split()[0].lower()
-            said = {h for h in heads if re.search(rf"\b{re.escape(h)}", sentence, re.IGNORECASE)}
+            said = {h for h in heads if re.search(rf"\b{re.escape(h)}", core, re.IGNORECASE)}
             if said and head not in said:
                 continue   # the sentence is about another split
             first, own = r.rows[0], own_leader(r, bool(down))
@@ -61,7 +66,7 @@ def ranking_problem(text: str, results: dict[str, ToolResult], context: DatasetC
             if re.search(rf"\b{re.escape(value_text(own['segment']))}\b", sentence):
                 continue
             verb = "fell" if down else "rose"
-            return (f"'{(down or ROSE_MOST.search(sentence)).group(0)}' is about a group's own change, and by that measure "
+            return (f"'{claim.group(0)}' is about a group's own change, and by that measure "
                     f"{value_text(own['segment'])} {verb} most ({format_change(own['change'], '')}). "
                     f"{value_text(first['segment'])} ({format_change(first['change'], '')}) had the largest effect on the total. "
                     f"Write that it pulled the total {'down' if down else 'up'} the most, or name the right group.")

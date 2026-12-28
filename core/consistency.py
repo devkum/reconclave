@@ -156,9 +156,10 @@ def unexplained_problem(finding: Finding, results: dict[str, ToolResult]) -> str
 def fit_issues(result: AnalysisResult, results: dict[str, ToolResult], context: DatasetContext) -> list[ProvenanceIssue]:
     """Findings whose pieces don't fit together. The last check only matters for what claims to be established."""
     issues = []
-    wrong = ranking_problem(result.answer, results, context)
-    if wrong:
-        issues.append(ProvenanceIssue(finding=0, value="", evidence="", kind="wrong_ranking", severity="warning", problem=wrong))
+    # A planned cause is a guess to test, so its name may turn out wrong. One that Claude adds is a claim.
+    for where, text in [("", result.answer), *((f"Cause '{v.cause}': ", f"{'' if v.number else v.cause}. {v.reason}") for v in result.causes)]:
+        if wrong := ranking_problem(text, results, context):
+            issues.append(ProvenanceIssue(finding=0, value="", evidence="", kind="wrong_ranking", severity="warning", problem=where + wrong))
     for n, f in enumerate(result.findings, start=1):
         checks = [("parts_mismatch", part_problem(f, results, context)), ("mixed_dates", date_problem(f, results, context)),
                   ("wrong_ranking", ranking_problem(f"{f.headline} {f.detail}", results, context))]
